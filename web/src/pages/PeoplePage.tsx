@@ -1,6 +1,17 @@
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, Fragment, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Message, Person, RemoteContact, api, connectWS } from "../api/client";
+import {
+  Avatar,
+  EmptyState,
+  ErrorBanner,
+  Icon,
+  NetworkBadge,
+  clockTime,
+  dayLabel,
+  networkLabel,
+  relativeTime,
+} from "../components/ui";
 
 export default function PeoplePage() {
   const { id } = useParams();
@@ -11,9 +22,16 @@ export default function PeoplePage() {
   const [idents, setIdents] = useState<RemoteContact[]>([]);
   const [text, setText] = useState("");
   const [network, setNetwork] = useState("");
+  const [filter, setFilter] = useState("");
   const [error, setError] = useState("");
 
   const selected = useMemo(() => people.find((p) => p.ID === id), [people, id]);
+
+  const visiblePeople = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return people;
+    return people.filter((p) => (p.DisplayName || "").toLowerCase().includes(q));
+  }, [people, filter]);
 
   const refreshPeople = () =>
     api
@@ -68,112 +86,198 @@ export default function PeoplePage() {
     }
   }
 
+  async function onSplit(i: RemoteContact) {
+    try {
+      const res = await api.split(i.ID, i.DisplayName);
+      await refreshPeople();
+      navigate(`/people/${res.personId}`);
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }
+
   const networks = Array.from(new Set(idents.map((i) => i.Network)));
 
   return (
-    <div className="content" style={{ paddingTop: "0.75rem" }}>
-      {error && <div className="error" style={{ marginBottom: "0.75rem" }}>{error}</div>}
-      <div className="timeline-layout">
-        <div className="panel" style={{ overflow: "auto" }}>
-          <div className="h1">People</div>
-          <div className="person-list">
-            {people.map((p) => (
-              <div
-                key={p.ID}
-                className={`person-row ${p.ID === id ? "active" : ""}`}
-                onClick={() => navigate(`/people/${p.ID}`)}
-              >
-                <div>
-                  <div>{p.DisplayName || "Unnamed"}</div>
-                  <div className="person-meta">
-                    {(p.Networks || []).map((n) => (
-                      <span key={n} className={`badge ${n}`} style={{ marginRight: 4 }}>
-                        {n}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-                {(p.UnreadCount || 0) > 0 && <div className="badge">{p.UnreadCount}</div>}
-              </div>
-            ))}
-            {people.length === 0 && (
-              <div className="muted">No contacts yet. Add and login a mock account.</div>
-            )}
+    <div className={`inbox ${id ? "has-selection" : ""}`}>
+      <section className="inbox-list">
+        <div className="inbox-list-header">
+          <h1>
+            People <span className="count">{people.length}</span>
+          </h1>
+          <div className="input-icon">
+            <Icon name="search" size={14} />
+            <input placeholder="Filter people…" value={filter} onChange={(e) => setFilter(e.target.value)} />
           </div>
         </div>
-
-        <div className="panel chat">
-          {!selected ? (
-            <div className="muted">Select a person to see their unified timeline.</div>
-          ) : (
-            <>
-              <div className="row" style={{ justifyContent: "space-between", marginBottom: "0.5rem" }}>
-                <div>
-                  <div className="h1" style={{ marginBottom: 0 }}>{selected.DisplayName}</div>
-                  <div className="badges">
-                    {idents.map((i) => (
-                      <span key={i.ID} className={`badge ${i.Network}`}>
-                        {i.Network}
-                        {i.PhoneE164 ? ` ${i.PhoneE164}` : ""}
-                      </span>
-                    ))}
+        <div className="inbox-scroll">
+          {visiblePeople.map((p) => {
+            const name = p.DisplayName || "Unnamed";
+            const unread = p.UnreadCount || 0;
+            const nets = p.Networks || [];
+            return (
+              <button
+                key={p.ID}
+                className={`convo ${p.ID === id ? "active" : ""} ${unread > 0 ? "has-unread" : ""}`}
+                onClick={() => navigate(`/people/${p.ID}`)}
+              >
+                <Avatar name={name} seed={p.ID} size={40} />
+                <div className="convo-main">
+                  <div className="convo-top">
+                    <span className="convo-name">{name}</span>
+                    <span className="convo-time">{relativeTime(p.LastMessageAt)}</span>
+                  </div>
+                  <div className="convo-bottom">
+                    <span className="convo-preview">
+                      {p.LastText ? (
+                        p.LastText
+                      ) : nets.length > 0 ? (
+                        <>
+                          <span className="convo-nets">
+                            {nets.map((n) => (
+                              <span key={n} className={`net-dot ${n}`} />
+                            ))}
+                          </span>
+                          {nets.map(networkLabel).join(" · ")}
+                        </>
+                      ) : (
+                        "No messages yet"
+                      )}
+                    </span>
+                    {unread > 0 && <span className="unread">{unread}</span>}
                   </div>
                 </div>
+              </button>
+            );
+          })}
+          {people.length === 0 && (
+            <EmptyState icon="people" title="No contacts yet">
+              Connect an account on the Accounts page and your contacts will show up here.
+            </EmptyState>
+          )}
+          {people.length > 0 && visiblePeople.length === 0 && (
+            <EmptyState icon="search" title="No matches">
+              Nobody matches “{filter}”.
+            </EmptyState>
+          )}
+        </div>
+      </section>
+
+      <section className="chat">
+        {!selected ? (
+          <div style={{ flex: 1, display: "grid", placeItems: "center" }}>
+            {error ? (
+              <div style={{ padding: "1.5rem", width: "100%", maxWidth: 480 }}>
+                <ErrorBanner message={error} onDismiss={() => setError("")} />
+              </div>
+            ) : (
+              <EmptyState icon="chat" title="Select a conversation">
+                Pick someone on the left to see every message you have exchanged with them, across all
+                networks, in one timeline.
+              </EmptyState>
+            )}
+          </div>
+        ) : (
+          <>
+            <header className="chat-header">
+              <Avatar name={selected.DisplayName || "Unnamed"} seed={selected.ID} size={40} />
+              <div className="chat-header-main">
+                <h2>{selected.DisplayName || "Unnamed"}</h2>
+                <div className="row">
+                  {idents.map((i) => (
+                    <NetworkBadge key={i.ID} network={i.Network}>
+                      {networkLabel(i.Network)}
+                      {i.PhoneE164 ? ` · ${i.PhoneE164}` : i.Username ? ` · @${i.Username}` : ""}
+                    </NetworkBadge>
+                  ))}
+                </div>
+              </div>
+              {idents.length > 1 && (
                 <div className="row">
                   {idents.map((i) => (
                     <button
                       key={i.ID}
-                      className="secondary"
-                      title="Split this identity into its own person"
-                      onClick={async () => {
-                        const res = await api.split(i.ID, i.DisplayName || i.RemoteID);
-                        await refreshPeople();
-                        navigate(`/people/${res.personId}`);
-                      }}
+                      className="ghost sm"
+                      title={`Split the ${networkLabel(i.Network)} identity into its own person`}
+                      onClick={() => onSplit(i)}
                     >
-                      Split {i.Network}
+                      <Icon name="split" size={14} />
+                      Split {networkLabel(i.Network)}
                     </button>
                   ))}
                 </div>
-              </div>
+              )}
+            </header>
 
-              <div className="messages">
-                {messages.map((m) => (
-                  <div key={m.ID} className={`bubble ${m.Direction}`}>
-                    <div className="meta">
-                      <span className={`badge ${m.Network}`}>{m.Network}</span>
-                      <span>{new Date(m.SentAt).toLocaleString()}</span>
+            {error && (
+              <div style={{ padding: "0.75rem 1.25rem 0" }}>
+                <ErrorBanner message={error} onDismiss={() => setError("")} />
+              </div>
+            )}
+
+            <div className="messages">
+              {messages.map((m, idx) => {
+                const day = new Date(m.SentAt).toDateString();
+                const nextDay = messages[idx + 1] && new Date(messages[idx + 1].SentAt).toDateString();
+                const newer = messages[idx - 1];
+                const showMeta =
+                  !newer ||
+                  newer.Direction !== m.Direction ||
+                  newer.Network !== m.Network ||
+                  new Date(newer.SentAt).getTime() - new Date(m.SentAt).getTime() > 5 * 60 * 1000;
+                return (
+                  <Fragment key={m.ID}>
+                    <div className={`bubble-wrap ${m.Direction} ${showMeta ? "group-end" : ""}`}>
+                      <div className="bubble">{m.Text || <em style={{ opacity: 0.7 }}>No text content</em>}</div>
+                      {showMeta && (
+                        <div className={`bubble-meta ${m.Network}`}>
+                          <Icon name={m.Network} size={11} />
+                          <span>{networkLabel(m.Network)}</span>
+                          <span className="sep-dot" />
+                          <span>{clockTime(m.SentAt)}</span>
+                        </div>
+                      )}
                     </div>
-                    <div>{m.Text || <em className="muted">(no text)</em>}</div>
-                  </div>
-                ))}
-                {nextCursor && (
-                  <button className="secondary" onClick={() => loadTimeline(id!, false)}>
-                    Load older
-                  </button>
-                )}
-              </div>
+                    {day !== nextDay && <div className="day-sep">{dayLabel(m.SentAt)}</div>}
+                  </Fragment>
+                );
+              })}
+              {nextCursor && (
+                <button className="secondary sm load-older" onClick={() => loadTimeline(id!, false)}>
+                  <Icon name="chevronUp" size={14} />
+                  Load older messages
+                </button>
+              )}
+              {messages.length === 0 && (
+                <EmptyState icon="chat" title="No messages yet">
+                  Say hello. Your message will be delivered over the network you pick below.
+                </EmptyState>
+              )}
+            </div>
 
+            <div className="composer-wrap">
               <form className="composer" onSubmit={onSend}>
-                <select value={network} onChange={(e) => setNetwork(e.target.value)}>
+                <select value={network} onChange={(e) => setNetwork(e.target.value)} title="Send via">
                   <option value="">Auto</option>
                   {networks.map((n) => (
                     <option key={n} value={n}>
-                      {n}
+                      {networkLabel(n)}
                     </option>
                   ))}
                 </select>
                 <input
-                  placeholder="Message…"
+                  placeholder="Write a message…"
                   value={text}
                   onChange={(e) => setText(e.target.value)}
                 />
-                <button type="submit">Send</button>
+                <button type="submit" disabled={!text.trim()} aria-label="Send">
+                  <Icon name="send" size={15} />
+                </button>
               </form>
-            </>
-          )}
-        </div>
-      </div>
+            </div>
+          </>
+        )}
+      </section>
     </div>
   );
 }

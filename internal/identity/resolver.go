@@ -82,9 +82,23 @@ func (r *Resolver) ResolveContact(ctx context.Context, c store.RemoteContact) (p
 	}
 	c = upserted
 
-	// Already linked?
+	// Already linked? The contact may have just gained a name or phone (e.g. it
+	// was first seen as a bare message sender), so refresh and re-match.
 	if !isNew {
 		if p, err := r.Store.GetPersonForRemoteContact(ctx, c.ID); err == nil {
+			if p.DisplayName == c.RemoteID {
+				if name := pickDisplayName(c); name != p.DisplayName {
+					p.DisplayName = name
+					if err := r.Store.UpdatePerson(ctx, p); err != nil {
+						return "", false, err
+					}
+				}
+			}
+			if target, err := r.mergeByPhone(ctx, c, p.ID); err != nil {
+				return "", false, err
+			} else if target != "" {
+				return target, false, nil
+			}
 			return p.ID, false, nil
 		}
 	}
@@ -124,6 +138,36 @@ func (r *Resolver) ResolveContact(ctx context.Context, c store.RemoteContact) (p
 
 	_ = r.suggestMerges(ctx, person)
 	return person.ID, true, nil
+}
+
+// mergeByPhone folds personID into another person that owns a contact with the
+// same phone, unless the user split them apart. Returns the surviving person
+// id, or "" if nothing was merged.
+func (r *Resolver) mergeByPhone(ctx context.Context, c store.RemoteContact, personID string) (string, error) {
+	if c.PhoneE164 == nil || *c.PhoneE164 == "" {
+		return "", nil
+	}
+	matches, err := r.Store.FindRemoteContactsByPhone(ctx, *c.PhoneE164)
+	if err != nil {
+		return "", err
+	}
+	for _, m := range matches {
+		if m.ID == c.ID {
+			continue
+		}
+		other, err := r.Store.GetPersonForRemoteContact(ctx, m.ID)
+		if err != nil || other.ID == personID {
+			continue
+		}
+		if blocked, err := r.Store.IsMergeBlocked(ctx, personID, other.ID); err != nil || blocked {
+			continue
+		}
+		if err := r.Store.MergePersons(ctx, other.ID, personID); err != nil {
+			return "", err
+		}
+		return other.ID, nil
+	}
+	return "", nil
 }
 
 func pickDisplayName(c store.RemoteContact) string {

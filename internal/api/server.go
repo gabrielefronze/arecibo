@@ -424,9 +424,6 @@ func (s *Server) splitIdentity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	newID := uuid.NewString()
-	if req.DisplayName == "" {
-		req.DisplayName = "Split contact"
-	}
 	if err := s.Store.SplitIdentity(r.Context(), req.RemoteContactID, newID, req.DisplayName); err != nil {
 		writeErr(w, 400, err.Error())
 		return

@@ -13,6 +13,7 @@ export type Person = {
   Notes: string;
   Networks?: string[];
   LastMessageAt?: string | null;
+  LastText?: string;
   UnreadCount?: number;
 };
 
@@ -126,6 +127,7 @@ export const api = {
   search: (q: string) =>
     req<Message[]>(`/api/search?q=${encodeURIComponent(q)}`),
 
+  health: () => req<unknown>("/api/health"),
   demoStatus: () =>
     req<{ enabled: boolean; seeded: boolean }>("/api/demo"),
   demoSeed: () =>

@@ -1,58 +1,113 @@
 import { useEffect, useState } from "react";
-import { NavLink, Route, Routes } from "react-router-dom";
+import { NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { api } from "./api/client";
+import { Icon } from "./components/ui";
 import AccountsPage from "./pages/AccountsPage";
 import PeoplePage from "./pages/PeoplePage";
 import SuggestionsPage from "./pages/SuggestionsPage";
 import SearchPage from "./pages/SearchPage";
 
 export default function App() {
+  const location = useLocation();
   const [demo, setDemo] = useState<{ enabled: boolean; seeded: boolean } | null>(null);
-  const [demoMsg, setDemoMsg] = useState("");
+  const [seeding, setSeeding] = useState(false);
+  const [online, setOnline] = useState<boolean | null>(null);
+  const [suggestionCount, setSuggestionCount] = useState(0);
 
   useEffect(() => {
     api.demoStatus().then(setDemo).catch(() => setDemo(null));
   }, []);
 
+  useEffect(() => {
+    const check = () =>
+      api
+        .health()
+        .then(() => setOnline(true))
+        .catch(() => setOnline(false));
+    check();
+    const t = setInterval(check, 15000);
+    return () => clearInterval(t);
+  }, []);
+
+  useEffect(() => {
+    api
+      .suggestions()
+      .then((s) => setSuggestionCount(Array.isArray(s) ? s.length : 0))
+      .catch(() => setSuggestionCount(0));
+  }, [location.pathname]);
+
+  async function seedDemo() {
+    setSeeding(true);
+    try {
+      await api.demoSeed();
+      setDemo({ enabled: true, seeded: true });
+    } finally {
+      setSeeding(false);
+    }
+  }
+
   return (
     <div className="app">
       <aside className="sidebar">
         <div className="brand">
-          Arec<span>ibo</span>
+          <div className="brand-mark">
+            <Icon name="chat" size={14} />
+          </div>
+          Arecibo
         </div>
+
+        <div>
+          <div className="nav-label">Workspace</div>
+          <nav className="nav">
+            <NavLink to="/" end className={({ isActive }) => (isActive || location.pathname.startsWith("/people") ? "active" : "")}>
+              <Icon name="people" />
+              People
+            </NavLink>
+            <NavLink to="/search">
+              <Icon name="search" />
+              Search
+            </NavLink>
+            <NavLink to="/suggestions">
+              <Icon name="merge" />
+              Suggestions
+              {suggestionCount > 0 && <span className="nav-count">{suggestionCount}</span>}
+            </NavLink>
+            <NavLink to="/accounts">
+              <Icon name="accounts" />
+              Accounts
+            </NavLink>
+          </nav>
+        </div>
+
         {demo?.enabled && (
-          <div className="panel" style={{ padding: "0.65rem", fontSize: "0.85rem" }}>
-            <div style={{ fontWeight: 700, marginBottom: "0.35rem" }}>Test mode</div>
-            <div className="muted" style={{ marginBottom: "0.5rem" }}>
-              Simulated Telegram + WhatsApp
+          <div className="demo-card">
+            <div className="demo-card-title">
+              <Icon name="sparkles" size={14} />
+              Test mode
             </div>
-            <button
-              style={{ width: "100%" }}
-              disabled={demo.seeded}
-              onClick={async () => {
-                const res = await api.demoSeed();
-                setDemoMsg(res.message);
-                setDemo({ enabled: true, seeded: true });
-              }}
-            >
-              {demo.seeded ? "Demo loaded" : "Load demo data"}
+            <p>Simulated Telegram and WhatsApp accounts with sample conversations.</p>
+            <button className={demo.seeded ? "secondary sm" : "sm"} disabled={demo.seeded || seeding} onClick={seedDemo}>
+              {demo.seeded ? (
+                <>
+                  <Icon name="check" size={14} /> Demo data loaded
+                </>
+              ) : seeding ? (
+                "Loading…"
+              ) : (
+                "Load demo data"
+              )}
             </button>
-            {demoMsg && <div className="muted" style={{ marginTop: "0.4rem" }}>{demoMsg}</div>}
           </div>
         )}
-        <nav className="nav">
-          <NavLink to="/" end>
-            People
-          </NavLink>
-          <NavLink to="/accounts">Accounts</NavLink>
-          <NavLink to="/suggestions">Suggestions</NavLink>
-          <NavLink to="/search">Search</NavLink>
-        </nav>
-        <div className="muted" style={{ marginTop: "auto", fontSize: "0.8rem" }}>
-          Multi-channel messenger hub
+
+        <div className={`sidebar-footer ${demo?.enabled ? "" : "no-demo"}`}>
+          <span className={`status ${online === null ? "" : online ? "ok" : "bad"}`}>
+            {online === null ? "Connecting…" : online ? "Hub online" : "Hub offline"}
+          </span>
         </div>
       </aside>
-      <div className="main">
+
+      <main className="main">
         <Routes>
           <Route path="/" element={<PeoplePage />} />
           <Route path="/people/:id" element={<PeoplePage />} />
@@ -60,7 +115,7 @@ export default function App() {
           <Route path="/suggestions" element={<SuggestionsPage />} />
           <Route path="/search" element={<SearchPage />} />
         </Routes>
-      </div>
+      </main>
     </div>
   );
 }
