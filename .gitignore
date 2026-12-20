@@ -1,0 +1,10 @@
+bin/
+data/
+web/node_modules/
+web/dist/assets/
+*.db
+*.db-*
+.DS_Store
+.env
+data/.env
+*.env.local

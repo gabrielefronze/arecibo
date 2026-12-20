@@ -1,0 +1,127 @@
+package timeline
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/gabrielegaetanofronze/arecibo/internal/connector"
+	"github.com/gabrielegaetanofronze/arecibo/internal/store"
+)
+
+type Service struct {
+	Store   *store.Store
+	Manager *connector.Manager
+}
+
+func New(st *store.Store, mgr *connector.Manager) *Service {
+	return &Service{Store: st, Manager: mgr}
+}
+
+type Page struct {
+	Messages []store.Message `json:"messages"`
+	Next     *string         `json:"next,omitempty"`
+}
+
+func (s *Service) Get(ctx context.Context, personID string, before *store.TimelineCursor, limit int, includeGroups bool) (Page, error) {
+msgs, err := s.Store.PersonTimeline(ctx, personID, before, limit, includeGroups)
+	if err != nil {
+		return Page{}, err
+	}
+	if msgs == nil {
+		msgs = []store.Message{}
+	}
+	page := Page{Messages: msgs}
+	if len(msgs) == limit {
+		last := msgs[len(msgs)-1]
+		cur := encodeCursor(last.SentAt, last.ID)
+		page.Next = &cur
+	}
+	return page, nil
+}
+
+func encodeCursor(t time.Time, id string) string {
+	return t.UTC().Format(time.RFC3339Nano) + "|" + id
+}
+
+func DecodeCursor(s string) (*store.TimelineCursor, error) {
+	if s == "" {
+		return nil, nil
+	}
+	var ts, id string
+	for i := 0; i < len(s); i++ {
+		if s[i] == '|' {
+			ts = s[:i]
+			id = s[i+1:]
+			break
+		}
+	}
+	if ts == "" || id == "" {
+		return nil, fmt.Errorf("invalid cursor")
+	}
+	t, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		return nil, err
+	}
+	return &store.TimelineCursor{SentAt: t, ID: id}, nil
+}
+
+type SendRequest struct {
+	Text    string `json:"text"`
+	Network string `json:"network,omitempty"`
+	ReplyTo string `json:"replyTo,omitempty"`
+}
+
+func (s *Service) Send(ctx context.Context, personID string, req SendRequest) (connector.Message, error) {
+	convs, err := s.Store.ListDirectConversationsForPerson(ctx, personID)
+	if err != nil {
+		return connector.Message{}, err
+	}
+	if len(convs) == 0 {
+		// Fall back to identities without an existing conversation.
+		idents, err := s.Store.ListIdentitiesForPerson(ctx, personID)
+		if err != nil {
+			return connector.Message{}, err
+		}
+		if len(idents) == 0 {
+			return connector.Message{}, fmt.Errorf("person has no linked identities")
+		}
+		chosen := idents[0]
+		if req.Network != "" {
+			found := false
+			for _, id := range idents {
+				if id.Network == req.Network {
+					chosen = id
+					found = true
+					break
+				}
+			}
+			if !found {
+				return connector.Message{}, fmt.Errorf("no identity on network %s", req.Network)
+			}
+		}
+		return s.Manager.Send(ctx, chosen.AccountID, chosen.RemoteID, connector.OutgoingContent{
+			Text:    req.Text,
+			ReplyTo: req.ReplyTo,
+		})
+	}
+
+	chosen := convs[0]
+	if req.Network != "" {
+		found := false
+		for _, c := range convs {
+			if c.Network == req.Network {
+				chosen = c
+				found = true
+				break
+			}
+		}
+		if !found {
+			return connector.Message{}, fmt.Errorf("no conversation on network %s", req.Network)
+		}
+	}
+	return s.Manager.Send(ctx, chosen.AccountID, chosen.RemoteChatID, connector.OutgoingContent{
+		Text:    req.Text,
+		ReplyTo: req.ReplyTo,
+	})
+}
