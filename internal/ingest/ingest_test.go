@@ -16,6 +16,61 @@ type nopHub struct{}
 
 func (nopHub) Broadcast(string, any) {}
 
+func TestMessagesBeforeContactsStillJoinByPhone(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	_ = st.CreateAccount(ctx, store.Account{ID: "tg", Network: "telegram", DisplayName: "TG"})
+	_ = st.CreateAccount(ctx, store.Account{ID: "wa", Network: "whatsapp", DisplayName: "WA"})
+	svc := New(st, identity.New(st, "US"), nopHub{}, nil)
+
+	tgChat, waChat := "1001", "15551234567@s.whatsapp.net"
+	svc.OnMessage(connector.Message{
+		Network: "telegram", AccountID: "tg", RemoteChatID: tgChat, RemoteMessageID: "m1",
+		SenderRemoteID: tgChat, Direction: connector.DirectionInbound, Text: "hi", SentAt: time.Now(),
+	})
+	svc.OnContact(connector.RemoteContact{
+		Network: "telegram", AccountID: "tg", RemoteID: tgChat, DisplayName: "Alice Rivera", Phone: "+15551234567",
+	})
+	svc.OnMessage(connector.Message{
+		Network: "whatsapp", AccountID: "wa", RemoteChatID: waChat, RemoteMessageID: "m2",
+		SenderRemoteID: waChat, Direction: connector.DirectionInbound, Text: "hey", SentAt: time.Now(),
+	})
+	svc.OnContact(connector.RemoteContact{
+		Network: "whatsapp", AccountID: "wa", RemoteID: waChat, DisplayName: "Alice R.", Phone: "+15551234567",
+	})
+	// A later message must not wipe the learned name and phone.
+	svc.OnMessage(connector.Message{
+		Network: "telegram", AccountID: "tg", RemoteChatID: tgChat, RemoteMessageID: "m3",
+		SenderRemoteID: tgChat, Direction: connector.DirectionInbound, Text: "again", SentAt: time.Now(),
+	})
+
+	persons, err := st.ListPersons(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(persons) != 1 {
+		t.Fatalf("expected 1 joined person, got %d: %+v", len(persons), persons)
+	}
+	if persons[0].DisplayName != "Alice Rivera" {
+		t.Fatalf("person name = %q, want %q", persons[0].DisplayName, "Alice Rivera")
+	}
+	if len(persons[0].Networks) != 2 {
+		t.Fatalf("expected both networks, got %v", persons[0].Networks)
+	}
+	rc, err := st.GetRemoteContactByRemote(ctx, "telegram", "tg", tgChat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rc.PhoneE164 == nil || *rc.PhoneE164 != "+15551234567" || rc.DisplayName != "Alice Rivera" {
+		t.Fatalf("contact details lost: name=%q phone=%v", rc.DisplayName, rc.PhoneE164)
+	}
+}
+
 func TestUnifiedTimelineAcrossNetworks(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "test.db"))

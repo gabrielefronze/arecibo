@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -181,14 +183,37 @@ func (s *Store) MergePersons(ctx context.Context, targetID, sourceID string) err
 	})
 }
 
-// SplitIdentity moves a remote contact onto a new person.
+// ErrLastIdentity is returned when splitting would leave a person without identities.
+var ErrLastIdentity = errors.New("cannot split a person's only identity")
+
+// SplitIdentity moves a remote contact onto a new person. An empty displayName
+// falls back to the contact's own name, then to the original person's name.
 func (s *Store) SplitIdentity(ctx context.Context, remoteContactID, newPersonID, displayName string) error {
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
-		var oldPersonID string
+		var oldPersonID, oldName, contactName string
 		if err := tx.QueryRowContext(ctx, `
-			SELECT person_id FROM person_identities WHERE remote_contact_id = ?
-		`, remoteContactID).Scan(&oldPersonID); err != nil {
+			SELECT pi.person_id, p.display_name, rc.display_name
+			FROM person_identities pi
+			JOIN persons p ON p.id = pi.person_id
+			JOIN remote_contacts rc ON rc.id = pi.remote_contact_id
+			WHERE pi.remote_contact_id = ?
+		`, remoteContactID).Scan(&oldPersonID, &oldName, &contactName); err != nil {
 			return err
+		}
+		var identities int
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COUNT(1) FROM person_identities WHERE person_id = ?
+		`, oldPersonID).Scan(&identities); err != nil {
+			return err
+		}
+		if identities <= 1 {
+			return ErrLastIdentity
+		}
+		if strings.TrimSpace(displayName) == "" {
+			displayName = contactName
+		}
+		if strings.TrimSpace(displayName) == "" {
+			displayName = oldName
 		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO persons(id, display_name) VALUES(?, ?)
@@ -206,6 +231,29 @@ func (s *Store) SplitIdentity(ctx context.Context, remoteContactID, newPersonID,
 		`, a, b)
 		return err
 	})
+}
+
+// DeleteOrphanPersons removes persons that have no linked identities and
+// returns how many were deleted.
+func (s *Store) DeleteOrphanPersons(ctx context.Context) (int64, error) {
+	var n int64
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			DELETE FROM persons
+			WHERE id NOT IN (SELECT person_id FROM person_identities)
+		`)
+		if err != nil {
+			return err
+		}
+		n, _ = res.RowsAffected()
+		_, err = tx.ExecContext(ctx, `
+			DELETE FROM merge_blocks
+			WHERE person_a_id NOT IN (SELECT id FROM persons)
+			   OR person_b_id NOT IN (SELECT id FROM persons)
+		`)
+		return err
+	})
+	return n, err
 }
 
 func (s *Store) IsMergeBlocked(ctx context.Context, a, b string) (bool, error) {

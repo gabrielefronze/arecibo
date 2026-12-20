@@ -59,6 +59,9 @@ func (s *Service) OnStatus(st connector.Status) {
 }
 
 func (s *Service) ingestContact(ctx context.Context, c connector.RemoteContact) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	rc := store.RemoteContact{
 		AccountID:   c.AccountID,
 		Network:     c.Network,
@@ -105,11 +108,10 @@ func (s *Service) ingestMessage(ctx context.Context, msg connector.Message) erro
 	}
 
 	rc := store.RemoteContact{
-		AccountID:   msg.AccountID,
-		Network:     msg.Network,
-		RemoteID:    counterpartID,
-		DisplayName: counterpartID,
-		MetaJSON:    "{}",
+		AccountID: msg.AccountID,
+		Network:   msg.Network,
+		RemoteID:  counterpartID,
+		MetaJSON:  "{}",
 	}
 	personID, _, err := s.Identity.ResolveContact(ctx, rc)
 	if err != nil {
@@ -121,6 +123,10 @@ func (s *Service) ingestMessage(ctx context.Context, msg connector.Message) erro
 		return err
 	}
 
+	title := storedContact.DisplayName
+	if title == "" {
+		title = counterpartID
+	}
 	kind := "direct"
 	conv := store.Conversation{
 		ID:              uuid.NewString(),
@@ -128,7 +134,7 @@ func (s *Service) ingestMessage(ctx context.Context, msg connector.Message) erro
 		Network:         msg.Network,
 		RemoteChatID:    msg.RemoteChatID,
 		Kind:            kind,
-		Title:           storedContact.DisplayName,
+		Title:           title,
 		RemoteContactID: &storedContact.ID,
 	}
 	conv, err = s.Store.UpsertConversation(ctx, conv)

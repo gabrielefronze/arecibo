@@ -75,6 +75,12 @@ func main() {
 	}
 	defer st.Close()
 
+	if n, err := st.DeleteOrphanPersons(context.Background()); err != nil {
+		log.Warn("remove orphan persons", "err", err)
+	} else if n > 0 {
+		log.Info("removed persons without identities", "count", n)
+	}
+
 	box, err := unlockSecrets(context.Background(), st, pass)
 	if err != nil {
 		log.Error("secrets", "err", err)

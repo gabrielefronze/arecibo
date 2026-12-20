@@ -45,14 +45,23 @@ func (s *Store) UpsertRemoteContact(ctx context.Context, c RemoteContact) (Remot
 	if err != nil {
 		return c, false, err
 	}
-	c.ID = existingID
+	// Partial updates (e.g. a contact stub derived from a message) must not
+	// erase details learned from a full contact sync.
 	_, err = s.DB.ExecContext(ctx, `
 		UPDATE remote_contacts SET
-			display_name = ?, phone_e164 = ?, username = ?, avatar_url = ?,
-			meta_json = ?, updated_at = ?
+			display_name = CASE WHEN ? != '' THEN ? ELSE display_name END,
+			phone_e164 = COALESCE(?, phone_e164),
+			username = COALESCE(?, username),
+			avatar_url = COALESCE(?, avatar_url),
+			meta_json = CASE WHEN ? != '{}' THEN ? ELSE meta_json END,
+			updated_at = ?
 		WHERE id = ?
-	`, c.DisplayName, c.PhoneE164, c.Username, c.AvatarURL, c.MetaJSON, nowUTC(), c.ID)
-	return c, created, err
+	`, c.DisplayName, c.DisplayName, c.PhoneE164, c.Username, c.AvatarURL, c.MetaJSON, c.MetaJSON, nowUTC(), existingID)
+	if err != nil {
+		return c, false, err
+	}
+	stored, err := s.GetRemoteContact(ctx, existingID)
+	return stored, created, err
 }
 
 func (s *Store) GetRemoteContact(ctx context.Context, id string) (RemoteContact, error) {
