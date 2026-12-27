@@ -37,9 +37,17 @@ type Server struct {
 	DemoEnabled   bool
 	Demo          *demo.Seeder
 	Media         *media.Store
+	ParentCtx     context.Context
 
 	mu            sync.Mutex
 	loginSessions map[string]*LoginSession
+}
+
+func (s *Server) runCtx() context.Context {
+	if s.ParentCtx != nil {
+		return s.ParentCtx
+	}
+	return context.Background()
 }
 
 func NewServer(
@@ -100,8 +108,14 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/persons/{id}/identities", s.listIdentities)
 		r.Get("/persons/{id}/timeline", s.personTimeline)
 		r.Post("/persons/{id}/messages", s.sendMessage)
+		r.Post("/persons/{id}/read", s.markPersonRead)
 		r.Post("/persons/merge", s.mergePersons)
 		r.Post("/persons/split", s.splitIdentity)
+
+		r.Get("/groups", s.listGroups)
+		r.Get("/conversations/{id}/timeline", s.conversationTimeline)
+		r.Post("/conversations/{id}/messages", s.sendConversationMessage)
+		r.Post("/conversations/{id}/read", s.markConversationRead)
 
 		r.Get("/suggestions", s.listSuggestions)
 		r.Post("/suggestions/{id}/dismiss", s.dismissSuggestion)
@@ -263,7 +277,8 @@ func (s *Server) startLogin(w http.ResponseWriter, r *http.Request) {
 			ev = loginEvent{Type: "error", Data: map[string]string{"message": err.Error()}}
 		} else {
 			_ = s.Store.UpdateAccountStatus(context.Background(), id, "logged_in")
-			_ = s.Manager.StartConnector(context.Background(), id)
+			_ = s.Store.SetAccountDesiredRunning(context.Background(), id, true)
+			_ = s.Manager.StartConnector(s.runCtx(), id)
 		}
 		_ = sess.push(ev)
 		time.Sleep(500 * time.Millisecond)
@@ -298,16 +313,18 @@ func (s *Server) startAccount(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if err := s.Manager.StartConnector(r.Context(), id); err != nil {
+	if err := s.Manager.StartConnector(s.runCtx(), id); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	_ = s.Store.SetAccountDesiredRunning(r.Context(), id, true)
 	writeJSON(w, 200, map[string]string{"ok": "true"})
 }
 
 func (s *Server) stopAccount(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	_ = s.Manager.StopConnector(id)
+	_ = s.Store.SetAccountDesiredRunning(r.Context(), id, false)
 	_ = s.Store.UpdateAccountStatus(r.Context(), id, "disconnected")
 	writeJSON(w, 200, map[string]string{"ok": "true"})
 }
@@ -397,6 +414,86 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg, err := s.Timeline.Send(r.Context(), id, req)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 201, msg)
+}
+
+func (s *Server) markPersonRead(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if err := s.Store.ResetUnreadForPerson(r.Context(), id); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]string{"ok": "true"})
+}
+
+func (s *Server) markConversationRead(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if err := s.Store.ResetUnread(r.Context(), id); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]string{"ok": "true"})
+}
+
+func (s *Server) listGroups(w http.ResponseWriter, r *http.Request) {
+	convs, err := s.Store.ListGroups(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	out := make([]store.GroupListItem, 0, len(convs))
+	for _, c := range convs {
+		item := store.GroupListItem{Conversation: c}
+		if latest, err := s.Store.LatestConversationMessage(r.Context(), c.ID); err == nil {
+			item.LastText = latest.Text
+			if item.LastText == "" {
+				item.LastText = "Media"
+			}
+		}
+		out = append(out, item)
+	}
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) conversationTimeline(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	var before *store.TimelineCursor
+	if c := r.URL.Query().Get("before"); c != "" {
+		var err error
+		before, err = timeline.DecodeCursor(c)
+		if err != nil {
+			writeErr(w, 400, "invalid cursor")
+			return
+		}
+	}
+	page, err := s.Timeline.GetConversation(r.Context(), id, before, limit)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"messages": decorateMessages(page.Messages),
+		"next":     page.Next,
+	})
+}
+
+func (s *Server) sendConversationMessage(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	req, err := parseSendRequest(r)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if req.Text == "" && len(req.File) == 0 {
+		writeErr(w, 400, "text or file required")
+		return
+	}
+	msg, err := s.Timeline.SendConversation(r.Context(), id, req)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return

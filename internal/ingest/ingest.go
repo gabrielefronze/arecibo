@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/gabrielegaetanofronze/arecibo/internal/connector"
 	"github.com/gabrielegaetanofronze/arecibo/internal/identity"
@@ -59,9 +61,48 @@ func (s *Service) OnStatus(st connector.Status) {
 	ctx := context.Background()
 	if st.AccountID != "" {
 		_ = s.Store.UpdateAccountStatus(ctx, st.AccountID, st.State)
+		if st.State == connector.StatusLoggedOut {
+			_ = s.Store.SetAccountDesiredRunning(ctx, st.AccountID, false)
+		}
 	}
 	if s.Hub != nil {
 		s.Hub.Broadcast("status", st)
+	}
+}
+
+func (s *Service) OnMessageUpdate(upd connector.MessageUpdate) {
+	ctx := context.Background()
+	if err := s.applyUpdate(ctx, upd); err != nil {
+		s.Log.Error("ingest message update", "err", err, "remoteId", upd.RemoteMessageID)
+	}
+}
+
+func (s *Service) OnReceipt(rcpt connector.ReceiptUpdate) {
+	ctx := context.Background()
+	if err := s.applyReceipt(ctx, rcpt); err != nil {
+		s.Log.Error("ingest receipt", "err", err)
+	}
+}
+
+func (s *Service) OnTyping(ev connector.TypingEvent) {
+	ctx := context.Background()
+	payload := map[string]any{
+		"accountId":    ev.AccountID,
+		"network":      ev.Network,
+		"remoteChatId": ev.RemoteChatID,
+		"senderName":   ev.SenderName,
+		"typing":       ev.Typing,
+	}
+	if conv, err := s.Store.GetConversationByRemote(ctx, ev.Network, ev.AccountID, ev.RemoteChatID); err == nil {
+		payload["conversationId"] = conv.ID
+		if conv.RemoteContactID != nil {
+			if p, err := s.Store.GetPersonForRemoteContact(ctx, *conv.RemoteContactID); err == nil {
+				payload["personId"] = p.ID
+			}
+		}
+	}
+	if s.Hub != nil {
+		s.Hub.Broadcast("typing", payload)
 	}
 }
 
@@ -76,7 +117,10 @@ func (s *Service) ingestContact(ctx context.Context, c connector.RemoteContact) 
 		DisplayName: c.DisplayName,
 		MetaJSON:    "{}",
 	}
-	if c.Phone != "" {
+	if connector.IsGroupChat(c.Network, c.RemoteID) {
+		rc.MetaJSON = `{"kind":"group"}`
+	}
+	if c.Phone != "" && rc.MetaJSON == "{}" {
 		p := c.Phone
 		rc.PhoneE164 = &p
 	}
@@ -93,6 +137,7 @@ func (s *Service) ingestContact(ctx context.Context, c connector.RemoteContact) 
 	if err != nil {
 		return err
 	}
+	s.copyAvatar(ctx, personID, c.AvatarURL)
 	if s.Hub != nil {
 		s.Hub.Broadcast("contact", map[string]any{
 			"personId": personID,
@@ -103,22 +148,39 @@ func (s *Service) ingestContact(ctx context.Context, c connector.RemoteContact) 
 	return nil
 }
 
+func (s *Service) copyAvatar(ctx context.Context, personID, avatarURL string) {
+	if personID == "" || avatarURL == "" {
+		return
+	}
+	p, err := s.Store.GetPerson(ctx, personID)
+	if err != nil {
+		return
+	}
+	if p.AvatarURL != nil && *p.AvatarURL != "" {
+		return
+	}
+	p.AvatarURL = &avatarURL
+	_ = s.Store.UpdatePerson(ctx, p)
+}
+
 func (s *Service) ingestMessage(ctx context.Context, msg connector.Message, history bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// Ensure counterpart contact exists for DMs (sender for inbound, chat id for outbound).
+	isGroup := msg.IsGroup || connector.IsGroupChat(msg.Network, msg.RemoteChatID)
 	counterpartID := msg.RemoteChatID
-	if msg.Direction == connector.DirectionInbound && msg.SenderRemoteID != "" {
-		// For DMs, chat id typically equals peer id on TG/WA.
-		counterpartID = msg.RemoteChatID
-	}
 
 	rc := store.RemoteContact{
 		AccountID: msg.AccountID,
 		Network:   msg.Network,
 		RemoteID:  counterpartID,
 		MetaJSON:  "{}",
+	}
+	if isGroup {
+		rc.MetaJSON = `{"kind":"group"}`
+		if msg.ChatTitle != "" {
+			rc.DisplayName = msg.ChatTitle
+		}
 	}
 	personID, _, err := s.Identity.ResolveContact(ctx, rc)
 	if err != nil {
@@ -135,6 +197,9 @@ func (s *Service) ingestMessage(ctx context.Context, msg connector.Message, hist
 		title = counterpartID
 	}
 	kind := "direct"
+	if isGroup {
+		kind = "group"
+	}
 	conv := store.Conversation{
 		ID:              uuid.NewString(),
 		AccountID:       msg.AccountID,
@@ -154,6 +219,11 @@ func (s *Service) ingestMessage(ctx context.Context, msg connector.Message, hist
 		b, _ := json.Marshal(msg.Attachments)
 		attJSON = string(b)
 	}
+	reactJSON := "[]"
+	if len(msg.Reactions) > 0 {
+		b, _ := json.Marshal(msg.Reactions)
+		reactJSON = string(b)
+	}
 	var raw *string
 	if len(msg.Raw) > 0 {
 		r := string(msg.Raw)
@@ -162,6 +232,15 @@ func (s *Service) ingestMessage(ctx context.Context, msg connector.Message, hist
 	var reply *string
 	if msg.ReplyTo != "" {
 		reply = &msg.ReplyTo
+	}
+	var album *string
+	if msg.AlbumID != "" {
+		a := msg.AlbumID
+		album = &a
+	}
+	receipt := msg.ReceiptStatus
+	if receipt == "" && msg.Direction == connector.DirectionOutbound {
+		receipt = "sent"
 	}
 
 	m := store.Message{
@@ -172,12 +251,18 @@ func (s *Service) ingestMessage(ctx context.Context, msg connector.Message, hist
 		RemoteMessageID: msg.RemoteMessageID,
 		RemoteChatID:    msg.RemoteChatID,
 		SenderRemoteID:  msg.SenderRemoteID,
+		SenderName:      msg.SenderName,
 		Direction:       msg.Direction,
 		Text:            msg.Text,
 		AttachmentsJSON: attJSON,
 		ReplyToRemoteID: reply,
 		SentAt:          msg.SentAt,
 		RawJSON:         raw,
+		EditedAt:        msg.EditedAt,
+		DeletedAt:       msg.DeletedAt,
+		ReactionsJSON:   reactJSON,
+		ReceiptStatus:   receipt,
+		AlbumID:         album,
 	}
 	inserted, err := s.Store.InsertMessage(ctx, m)
 	if err != nil {
@@ -191,9 +276,71 @@ func (s *Service) ingestMessage(ctx context.Context, msg connector.Message, hist
 
 	if s.Hub != nil {
 		s.Hub.Broadcast("message", map[string]any{
-			"personId": personID,
-			"message":  m,
+			"personId":       personID,
+			"conversationId": conv.ID,
+			"message":        m,
 		})
+	}
+	return nil
+}
+
+func (s *Service) applyUpdate(ctx context.Context, upd connector.MessageUpdate) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var reactions *string
+	if upd.Reactions != nil {
+		b, _ := json.Marshal(upd.Reactions)
+		r := string(b)
+		reactions = &r
+	}
+	var deletedAt *time.Time
+	if upd.Deleted {
+		now := time.Now().UTC()
+		deletedAt = &now
+	}
+	m, err := s.Store.ApplyMessageUpdate(ctx, upd.AccountID, upd.Network, upd.RemoteMessageID, upd.Text, upd.EditedAt, deletedAt, reactions)
+	if err != nil {
+		return err
+	}
+	if s.Hub != nil {
+		payload := map[string]any{
+			"conversationId": m.ConversationID,
+			"message":        m,
+		}
+		if conv, err := s.Store.GetConversation(ctx, m.ConversationID); err == nil && conv.RemoteContactID != nil {
+			if p, err := s.Store.GetPersonForRemoteContact(ctx, *conv.RemoteContactID); err == nil {
+				payload["personId"] = p.ID
+			}
+		}
+		s.Hub.Broadcast("message_update", payload)
+	}
+	return nil
+}
+
+func (s *Service) applyReceipt(ctx context.Context, rcpt connector.ReceiptUpdate) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	status := rcpt.Status
+	if status == "" {
+		status = "delivered"
+	}
+	if rcpt.MaxRemoteID != "" && rcpt.RemoteChatID != "" {
+		if err := s.Store.MarkOutboundReadUpTo(ctx, rcpt.AccountID, rcpt.RemoteChatID, rcpt.MaxRemoteID, status); err != nil {
+			return err
+		}
+	}
+	for _, id := range rcpt.RemoteMessageIDs {
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
+		if _, err := s.Store.SetReceiptStatus(ctx, rcpt.AccountID, rcpt.Network, id, status); err != nil {
+			continue
+		}
+	}
+	if s.Hub != nil {
+		s.Hub.Broadcast("receipt", rcpt)
 	}
 	return nil
 }

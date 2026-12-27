@@ -254,6 +254,7 @@ func (c *Connector) Start(ctx context.Context, sink connector.EventSink) error {
 		c.handleMessage(ctx, e, u.Message)
 		return nil
 	})
+	c.registerLiveHandlers(dispatcher)
 
 	return client.Run(runCtx, func(ctx context.Context) error {
 		self, err := client.Self(ctx)
@@ -268,6 +269,7 @@ func (c *Connector) Start(ctx context.Context, sink connector.EventSink) error {
 		// Initial contacts
 		if contacts, err := c.Contacts(ctx); err == nil {
 			for _, ct := range contacts {
+				c.fillAvatar(ctx, &ct)
 				sink.OnContact(ct)
 			}
 		}
@@ -291,6 +293,7 @@ func (c *Connector) handleMessage(ctx context.Context, e tg.Entities, msg tg.Mes
 	if chatID == "" {
 		return
 	}
+	c.rememberEntities(e)
 
 	c.mu.Lock()
 	sink := c.sink
@@ -303,7 +306,38 @@ func (c *Connector) handleMessage(ctx context.Context, e tg.Entities, msg tg.Mes
 	if client != nil {
 		api = client.API()
 	}
-	sink.OnMessage(c.messageFromTG(ctx, api, chatID, m))
+	msgOut := c.messageFromTG(ctx, api, chatID, m)
+	if m.FromID != nil {
+		if uid, _ := peerKeys(m.FromID); uid != "" {
+			if id, err := strconv.ParseInt(uid, 10, 64); err == nil {
+				msgOut.SenderName = userDisplayName(e.Users[id])
+			}
+		}
+	}
+	if chat, ok := e.Chats[chatNumericID(chatID)]; ok && msgOut.IsGroup {
+		msgOut.ChatTitle = chat.Title
+		sink.OnContact(connector.RemoteContact{
+			Network: c.Network(), AccountID: c.accountID, RemoteID: chatID, DisplayName: chat.Title,
+		})
+	}
+	if ch, ok := e.Channels[chatNumericID(chatID)]; ok && msgOut.IsGroup {
+		msgOut.ChatTitle = ch.Title
+		sink.OnContact(connector.RemoteContact{
+			Network: c.Network(), AccountID: c.accountID, RemoteID: chatID, DisplayName: ch.Title,
+		})
+	}
+	sink.OnMessage(msgOut)
+}
+
+func chatNumericID(chatID string) int64 {
+	id := chatID
+	if len(chatID) > 8 && chatID[:8] == "channel:" {
+		id = chatID[8:]
+	} else if len(chatID) > 5 && chatID[:5] == "chat:" {
+		id = chatID[5:]
+	}
+	n, _ := strconv.ParseInt(id, 10, 64)
+	return n
 }
 
 func peerKeys(peer tg.PeerClass) (userOrChatID, chatKey string) {
@@ -383,6 +417,16 @@ func (c *Connector) resolvePeer(ctx context.Context, chatID string) (tg.InputPee
 		return peer, nil
 	}
 	c.mu.Unlock()
+	if len(chatID) > 5 && chatID[:5] == "chat:" {
+		id, err := strconv.ParseInt(chatID[5:], 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("unsupported chat id %q", chatID)
+		}
+		return &tg.InputPeerChat{ChatID: id}, nil
+	}
+	if len(chatID) > 8 && chatID[:8] == "channel:" {
+		return nil, fmt.Errorf("channel peer %q is missing access hash; wait for dialog sync", chatID)
+	}
 	id, err := strconv.ParseInt(chatID, 10, 64)
 	if err != nil {
 		return nil, fmt.Errorf("unsupported chat id %q", chatID)
@@ -408,11 +452,15 @@ func (c *Connector) Send(ctx context.Context, chatID string, content connector.O
 	if content.HasFile() {
 		upd, errSend = c.sendMedia(ctx, peer, content)
 	} else {
-		upd, errSend = client.API().MessagesSendMessage(ctx, &tg.MessagesSendMessageRequest{
+		req := &tg.MessagesSendMessageRequest{
 			Peer:     peer,
 			Message:  content.Text,
 			RandomID: time.Now().UnixNano(),
-		})
+		}
+		if reply := telegramReplyTo(content.ReplyTo); reply != nil {
+			req.ReplyTo = reply
+		}
+		upd, errSend = client.API().MessagesSendMessage(ctx, req)
 	}
 	if errSend != nil {
 		return connector.Message{}, errSend

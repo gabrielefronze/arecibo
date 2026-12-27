@@ -174,3 +174,56 @@ func (s *Service) Send(ctx context.Context, personID string, req SendRequest) (c
 	}
 	return s.Manager.Send(ctx, chosen.AccountID, chosen.RemoteChatID, req.outgoing())
 }
+
+func (s *Service) GetConversation(ctx context.Context, conversationID string, before *store.TimelineCursor, limit int) (Page, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	msgs, err := s.Store.ConversationTimeline(ctx, conversationID, before, limit)
+	if err != nil {
+		return Page{}, err
+	}
+	if s.shouldBackfill(msgs, before, limit) {
+		s.backfillConversation(ctx, conversationID, before, limit)
+		msgs, err = s.Store.ConversationTimeline(ctx, conversationID, before, limit)
+		if err != nil {
+			return Page{}, err
+		}
+	}
+	if msgs == nil {
+		msgs = []store.Message{}
+	}
+	page := Page{Messages: msgs}
+	if len(msgs) == limit {
+		last := msgs[len(msgs)-1]
+		cur := encodeCursor(last.SentAt, last.ID)
+		page.Next = &cur
+	}
+	return page, nil
+}
+
+func (s *Service) backfillConversation(ctx context.Context, conversationID string, before *store.TimelineCursor, limit int) {
+	conv, err := s.Store.GetConversation(ctx, conversationID)
+	if err != nil || s.Manager == nil || s.Ingest == nil {
+		return
+	}
+	var cutoff time.Time
+	if before != nil {
+		cutoff = before.SentAt
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	msgs, err := s.Manager.History(syncCtx, conv.AccountID, conv.RemoteChatID, cutoff, limit)
+	if err != nil || len(msgs) == 0 {
+		return
+	}
+	_, _ = s.Ingest.IngestHistory(syncCtx, msgs)
+}
+
+func (s *Service) SendConversation(ctx context.Context, conversationID string, req SendRequest) (connector.Message, error) {
+	conv, err := s.Store.GetConversation(ctx, conversationID)
+	if err != nil {
+		return connector.Message{}, err
+	}
+	return s.Manager.Send(ctx, conv.AccountID, conv.RemoteChatID, req.outgoing())
+}

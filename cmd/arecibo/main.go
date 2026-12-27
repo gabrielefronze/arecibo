@@ -125,6 +125,7 @@ func main() {
 	// Restore connectors for existing accounts.
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+	srv.ParentCtx = ctx
 
 	srv.Demo = &demo.Seeder{Store: st, Manager: mgr, Parent: ctx}
 
@@ -140,12 +141,19 @@ func main() {
 				log.Warn("restore connector", "account", a.ID, "err", err)
 				continue
 			}
-			shouldStart := a.Status == "connected" || a.Status == "logged_in"
+			shouldStart := a.DesiredRunning
+			if !shouldStart && a.Status != "logged_out" && len(a.SessionBlob) > 0 {
+				shouldStart = true
+			}
+			if !shouldStart && (a.Status == "connected" || a.Status == "logged_in") {
+				shouldStart = true
+			}
 			// Demo accounts are marked disconnected on shutdown; start them again on restart.
 			if *demoMode && (a.Network == connector.NetworkTelegram || a.Network == connector.NetworkWhatsApp) {
 				shouldStart = true
 			}
 			if shouldStart {
+				_ = st.SetAccountDesiredRunning(ctx, a.ID, true)
 				if err := mgr.StartConnector(ctx, a.ID); err != nil {
 					log.Warn("start connector", "account", a.ID, "err", err)
 				}

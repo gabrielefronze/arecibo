@@ -115,17 +115,25 @@ func (c *Connector) Start(ctx context.Context, sink connector.EventSink) error {
 	contacts := append([]connector.RemoteContact(nil), c.contacts...)
 	c.mu.Unlock()
 
+	c.attachAvatars()
+	c.mu.Lock()
+	contacts = append([]connector.RemoteContact(nil), c.contacts...)
+	c.mu.Unlock()
+
 	for _, ct := range contacts {
 		sink.OnContact(ct)
 	}
 
 	// Seed a short history once on start for demo accounts.
 	if c.cfg["demo"] == "1" {
+		var seeded []connector.Message
 		for _, ct := range contacts {
-			for _, msg := range c.seedHistory(c.network, c.accountID, ct.RemoteID, true) {
-				sink.OnMessage(msg)
-			}
+			seeded = append(seeded, c.seedHistory(c.network, c.accountID, ct.RemoteID, true)...)
 		}
+		if len(seeded) > 0 {
+			sink.OnHistory(seeded)
+		}
+		go c.emitDemoEvents(ctx)
 	}
 
 	ticker := time.NewTicker(45 * time.Second)
@@ -152,11 +160,13 @@ func defaultContacts(network, accountID string) []connector.RemoteContact {
 		return []connector.RemoteContact{
 			{Network: network, AccountID: accountID, RemoteID: "1001", DisplayName: "Alice Rivera", Phone: "+15551234567", Username: "alice_r"},
 			{Network: network, AccountID: accountID, RemoteID: "1002", DisplayName: "Carol Nguyen", Phone: "+15559876543", Username: "carol_n"},
+			{Network: network, AccountID: accountID, RemoteID: "chat:9001", DisplayName: "Weekend plans"},
 		}
 	case connector.NetworkWhatsApp:
 		return []connector.RemoteContact{
 			{Network: network, AccountID: accountID, RemoteID: "15551234567@s.whatsapp.net", DisplayName: "Alice R.", Phone: "+15551234567"},
 			{Network: network, AccountID: accountID, RemoteID: "15557654321@s.whatsapp.net", DisplayName: "Bob Okonkwo", Phone: "+15557654321"},
+			{Network: network, AccountID: accountID, RemoteID: "120363011111111111@g.us", DisplayName: "Weekend plans"},
 		}
 	default:
 		return []connector.RemoteContact{
@@ -197,6 +207,27 @@ func (c *Connector) seedHistory(network, accountID, chatID string, includeMedia 
 		return []connector.Message{
 			msg(network, accountID, chatID, "tg-c1", connector.DirectionInbound, "Docs are in the shared folder.", now.Add(-6*time.Hour)),
 		}
+	case chatID == "chat:9001" || chatID == "120363011111111111@g.us":
+		prefix := "tg-g"
+		if network == connector.NetworkWhatsApp {
+			prefix = "wa-g"
+		}
+		m1 := msg(network, accountID, chatID, prefix+"1", connector.DirectionInbound, "Anyone free Saturday?", now.Add(-4*time.Hour))
+		m1.SenderName = "Alice Rivera"
+		m1.SenderRemoteID = "alice"
+		m1.IsGroup = true
+		m1.ChatTitle = "Weekend plans"
+		m2 := msg(network, accountID, chatID, prefix+"2", connector.DirectionInbound, "I can do the afternoon.", now.Add(-3*time.Hour-40*time.Minute))
+		m2.SenderName = "Bob Okonkwo"
+		m2.SenderRemoteID = "bob"
+		m2.IsGroup = true
+		m2.ChatTitle = "Weekend plans"
+		m2.ReplyTo = prefix + "1"
+		m3 := msg(network, accountID, chatID, prefix+"3", connector.DirectionOutbound, "Count me in.", now.Add(-3*time.Hour))
+		m3.IsGroup = true
+		m3.ChatTitle = "Weekend plans"
+		m3.ReceiptStatus = "read"
+		return []connector.Message{m1, m2, m3}
 	default:
 		return nil
 	}
@@ -207,11 +238,19 @@ func msg(network, accountID, chatID, id, dir, text string, at time.Time) connect
 	if dir == connector.DirectionOutbound {
 		sender = "self"
 	}
-	return connector.Message{
+	out := connector.Message{
 		Network: network, AccountID: accountID, RemoteChatID: chatID,
 		RemoteMessageID: id, SenderRemoteID: sender, Direction: dir,
 		Text: text, SentAt: at,
+		IsGroup: connector.IsGroupChat(network, chatID),
 	}
+	if dir == connector.DirectionOutbound {
+		out.ReceiptStatus = "delivered"
+	}
+	if id == "tg-a2" {
+		out.ReplyTo = "tg-a1"
+	}
+	return out
 }
 
 func (c *Connector) Stop(ctx context.Context) error {
@@ -246,6 +285,110 @@ func (c *Connector) History(ctx context.Context, chatID string, before time.Time
 		out = out[len(out)-limit:]
 	}
 	return out, nil
+}
+
+func (c *Connector) attachAvatars() {
+	if c.media == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i := range c.contacts {
+		if c.contacts[i].AvatarURL != "" {
+			continue
+		}
+		att, err := c.media.Save(context.Background(), c.accountID, "avatar.png", "image/png", "image", demoAvatarPNG(c.contacts[i].DisplayName))
+		if err == nil {
+			c.contacts[i].AvatarURL = att.URL
+		}
+	}
+}
+
+func (c *Connector) emitDemoEvents(ctx context.Context) {
+	timer := time.NewTimer(1500 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-timer.C:
+	}
+	c.mu.Lock()
+	sink := c.sink
+	c.mu.Unlock()
+	if sink == nil {
+		return
+	}
+	chatID := "1001"
+	if c.network == connector.NetworkWhatsApp {
+		chatID = "15551234567@s.whatsapp.net"
+	}
+	sink.OnTyping(connector.TypingEvent{
+		Network: c.network, AccountID: c.accountID, RemoteChatID: chatID,
+		SenderName: "Alice", Typing: true,
+	})
+	time.Sleep(2 * time.Second)
+	sink.OnTyping(connector.TypingEvent{
+		Network: c.network, AccountID: c.accountID, RemoteChatID: chatID, Typing: false,
+	})
+	if c.network == connector.NetworkTelegram {
+		text := "Yes, 6pm works. See you there."
+		now := time.Now().UTC()
+		sink.OnMessageUpdate(connector.MessageUpdate{
+			Network: c.network, AccountID: c.accountID, RemoteChatID: chatID,
+			RemoteMessageID: "tg-a2", Text: &text, EditedAt: &now,
+		})
+		sink.OnReceipt(connector.ReceiptUpdate{
+			Network: c.network, AccountID: c.accountID, RemoteChatID: chatID,
+			RemoteMessageIDs: []string{"tg-a2"}, Status: "read",
+		})
+		sink.OnMessageUpdate(connector.MessageUpdate{
+			Network: c.network, AccountID: c.accountID, RemoteChatID: chatID,
+			RemoteMessageID: "tg-a3", Reactions: []connector.Reaction{{Emoji: "👍", Count: 1}},
+		})
+	}
+	if c.network == connector.NetworkWhatsApp {
+		sink.OnReceipt(connector.ReceiptUpdate{
+			Network: c.network, AccountID: c.accountID, RemoteChatID: chatID,
+			RemoteMessageIDs: []string{"wa-a2"}, Status: "read",
+		})
+		sink.OnMessageUpdate(connector.MessageUpdate{
+			Network: c.network, AccountID: c.accountID, RemoteChatID: "15557654321@s.whatsapp.net",
+			RemoteMessageID: "wa-b1", Deleted: true,
+		})
+		album := []connector.Message{}
+		now := time.Now().UTC()
+		for i, id := range []string{"wa-alb1", "wa-alb2"} {
+			m := msg(c.network, c.accountID, chatID, id, connector.DirectionInbound, "", now.Add(time.Duration(i)*time.Second))
+			m.AlbumID = "album-demo"
+			if att, err := c.saveDemoPhoto(); err == nil {
+				m.Attachments = []connector.Attachment{att}
+			}
+			album = append(album, m)
+		}
+		for _, m := range album {
+			sink.OnMessage(m)
+		}
+	}
+}
+
+func demoAvatarPNG(seed string) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	h := 0
+	for i := 0; i < len(seed); i++ {
+		h = h*31 + int(seed[i])
+	}
+	if h < 0 {
+		h = -h
+	}
+	col := color.RGBA{R: uint8(60 + h%140), G: uint8(80 + (h/3)%120), B: uint8(90 + (h/7)%130), A: 255}
+	for y := 0; y < 64; y++ {
+		for x := 0; x < 64; x++ {
+			img.Set(x, y, col)
+		}
+	}
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
 }
 
 func (c *Connector) saveDemoPhoto() (connector.Attachment, error) {

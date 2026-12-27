@@ -89,6 +89,18 @@ func (s *Store) ResetUnread(ctx context.Context, id string) error {
 	return err
 }
 
+func (s *Store) ResetUnreadForPerson(ctx context.Context, personID string) error {
+	_, err := s.DB.ExecContext(ctx, `
+		UPDATE conversations SET unread_count = 0, updated_at = ?
+		WHERE id IN (
+			SELECT c.id FROM conversations c
+			JOIN person_identities pi ON pi.remote_contact_id = c.remote_contact_id
+			WHERE pi.person_id = ? AND c.kind = 'direct'
+		)
+	`, nowUTC(), personID)
+	return err
+}
+
 func (s *Store) ListDirectConversationsForPerson(ctx context.Context, personID string) ([]Conversation, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT c.id, c.account_id, c.network, c.remote_chat_id, c.kind, c.title, c.remote_contact_id, c.last_message_at, c.unread_count, c.created_at, c.updated_at
@@ -108,6 +120,31 @@ func (s *Store) ListDirectConversationsForPerson(ctx context.Context, personID s
 			return nil, err
 		}
 		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListGroups(ctx context.Context) ([]Conversation, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id, account_id, network, remote_chat_id, kind, title, remote_contact_id, last_message_at, unread_count, created_at, updated_at
+		FROM conversations
+		WHERE kind = 'group'
+		ORDER BY last_message_at IS NULL, last_message_at DESC, title COLLATE NOCASE
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Conversation
+	for rows.Next() {
+		c, err := scanConversation(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	if out == nil {
+		out = []Conversation{}
 	}
 	return out, rows.Err()
 }

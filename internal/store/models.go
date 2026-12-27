@@ -3,14 +3,15 @@ package store
 import "time"
 
 type Account struct {
-	ID          string
-	Network     string
-	DisplayName string
-	Status      string
-	SessionBlob []byte
-	MetaJSON    string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	ID             string
+	Network        string
+	DisplayName    string
+	Status         string
+	SessionBlob    []byte
+	MetaJSON       string
+	DesiredRunning bool
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 type RemoteContact struct {
@@ -68,20 +69,31 @@ type Conversation struct {
 }
 
 type Message struct {
-	ID               string
-	ConversationID   string
-	AccountID        string
-	Network          string
-	RemoteMessageID  string
-	RemoteChatID     string
-	SenderRemoteID   string
-	Direction        string
-	Text             string
-	AttachmentsJSON  string
-	ReplyToRemoteID  *string
-	SentAt           time.Time
-	RawJSON          *string
-	CreatedAt        time.Time
+	ID              string
+	ConversationID  string
+	AccountID       string
+	Network         string
+	RemoteMessageID string
+	RemoteChatID    string
+	SenderRemoteID  string
+	Direction       string
+	Text            string
+	AttachmentsJSON string
+	ReplyToRemoteID *string
+	SentAt          time.Time
+	RawJSON         *string
+	CreatedAt       time.Time
+	EditedAt        *time.Time
+	DeletedAt       *time.Time
+	ReactionsJSON   string
+	ReceiptStatus   string
+	AlbumID         *string
+	SenderName      string
+}
+
+type GroupListItem struct {
+	Conversation
+	LastText string
 }
 
 type PersonListItem struct {

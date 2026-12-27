@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 
@@ -16,14 +17,21 @@ import (
 type apiMessage struct {
 	store.Message
 	Attachments []connector.Attachment `json:"Attachments"`
+	Reactions   []connector.Reaction   `json:"Reactions"`
 }
 
 func decorateMessage(m store.Message) apiMessage {
-	out := apiMessage{Message: m, Attachments: []connector.Attachment{}}
+	out := apiMessage{Message: m, Attachments: []connector.Attachment{}, Reactions: []connector.Reaction{}}
 	if m.AttachmentsJSON != "" && m.AttachmentsJSON != "[]" {
 		_ = json.Unmarshal([]byte(m.AttachmentsJSON), &out.Attachments)
 		if out.Attachments == nil {
 			out.Attachments = []connector.Attachment{}
+		}
+	}
+	if m.ReactionsJSON != "" && m.ReactionsJSON != "[]" {
+		_ = json.Unmarshal([]byte(m.ReactionsJSON), &out.Reactions)
+		if out.Reactions == nil {
+			out.Reactions = []connector.Reaction{}
 		}
 	}
 	return out
@@ -38,6 +46,10 @@ func decorateMessages(msgs []store.Message) []apiMessage {
 }
 
 func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRequest(r) {
+		writeErr(w, 403, "media is only available on localhost")
+		return
+	}
 	if s.Media == nil {
 		writeErr(w, 404, "media not configured")
 		return
@@ -55,7 +67,17 @@ func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
 	if meta.Filename != "" {
 		w.Header().Set("Content-Disposition", `inline; filename="`+strings.ReplaceAll(meta.Filename, `"`, "")+`"`)
 	}
+	w.Header().Set("Cache-Control", "private")
 	http.ServeContent(w, r, meta.Filename, meta.CreatedAt, f)
+}
+
+func isLoopbackRequest(r *http.Request) bool {
+	host := r.RemoteAddr
+	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		host = h
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func parseSendRequest(r *http.Request) (timeline.SendRequest, error) {

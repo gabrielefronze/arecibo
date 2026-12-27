@@ -10,8 +10,8 @@ func TestSkipHistoryChat(t *testing.T) {
 	if skipHistoryChat(types.NewJID("15551234567", types.DefaultUserServer)) {
 		t.Fatal("direct chats should sync")
 	}
-	if !skipHistoryChat(types.NewJID("12345", types.GroupServer)) {
-		t.Fatal("groups should be skipped")
+	if skipHistoryChat(types.NewJID("12345", types.GroupServer)) {
+		t.Fatal("groups should sync")
 	}
 	if !skipHistoryChat(types.NewJID("status", types.BroadcastServer)) {
 		t.Fatal("status broadcasts should be skipped")

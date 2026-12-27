@@ -37,6 +37,13 @@ type Attachment struct {
 	ThumbURL string `json:"thumbUrl,omitempty"`
 }
 
+// Reaction is a normalized emoji reaction on a message.
+type Reaction struct {
+	Emoji    string `json:"emoji"`
+	Count    int    `json:"count"`
+	FromSelf bool   `json:"fromSelf,omitempty"`
+}
+
 // Message is the normalized message shape every connector produces.
 type Message struct {
 	Network         string          `json:"network"`
@@ -44,12 +51,51 @@ type Message struct {
 	RemoteChatID    string          `json:"remoteChatId"`
 	RemoteMessageID string          `json:"remoteMessageId"`
 	SenderRemoteID  string          `json:"senderRemoteId"`
+	SenderName      string          `json:"senderName,omitempty"`
 	Direction       string          `json:"direction"`
 	Text            string          `json:"text"`
 	Attachments     []Attachment    `json:"attachments,omitempty"`
 	SentAt          time.Time       `json:"sentAt"`
 	ReplyTo         string          `json:"replyTo,omitempty"`
+	EditedAt        *time.Time      `json:"editedAt,omitempty"`
+	DeletedAt       *time.Time      `json:"deletedAt,omitempty"`
+	Reactions       []Reaction      `json:"reactions,omitempty"`
+	ReceiptStatus   string          `json:"receiptStatus,omitempty"`
+	AlbumID         string          `json:"albumId,omitempty"`
+	IsGroup         bool            `json:"isGroup,omitempty"`
+	ChatTitle       string          `json:"chatTitle,omitempty"`
 	Raw             json.RawMessage `json:"raw,omitempty"`
+}
+
+// MessageUpdate is a live edit, delete, or reaction change.
+type MessageUpdate struct {
+	Network         string     `json:"network"`
+	AccountID       string     `json:"accountId"`
+	RemoteChatID    string     `json:"remoteChatId,omitempty"`
+	RemoteMessageID string     `json:"remoteMessageId"`
+	Text            *string    `json:"text,omitempty"`
+	EditedAt        *time.Time `json:"editedAt,omitempty"`
+	Deleted         bool       `json:"deleted,omitempty"`
+	Reactions       []Reaction `json:"reactions,omitempty"`
+}
+
+// ReceiptUpdate reports delivery/read state for outbound messages.
+type ReceiptUpdate struct {
+	Network          string   `json:"network"`
+	AccountID        string   `json:"accountId"`
+	RemoteChatID     string   `json:"remoteChatId,omitempty"`
+	RemoteMessageIDs []string `json:"remoteMessageIds,omitempty"`
+	MaxRemoteID      string   `json:"maxRemoteId,omitempty"`
+	Status           string   `json:"status"` // sent | delivered | read
+}
+
+// TypingEvent is a live typing indicator.
+type TypingEvent struct {
+	Network      string `json:"network"`
+	AccountID    string `json:"accountId"`
+	RemoteChatID string `json:"remoteChatId"`
+	SenderName   string `json:"senderName,omitempty"`
+	Typing       bool   `json:"typing"`
 }
 
 // RemoteContact is a network-specific identity.
@@ -90,6 +136,24 @@ type EventSink interface {
 	OnHistory([]Message)
 	OnContact(RemoteContact)
 	OnStatus(Status)
+	OnMessageUpdate(MessageUpdate)
+	OnReceipt(ReceiptUpdate)
+	OnTyping(TypingEvent)
+}
+
+// IsGroupChat reports whether a remote chat id refers to a group/channel.
+func IsGroupChat(network, chatID string) bool {
+	if chatID == "" {
+		return false
+	}
+	switch network {
+	case NetworkTelegram:
+		return len(chatID) > 5 && (chatID[:5] == "chat:" || (len(chatID) > 8 && chatID[:8] == "channel:"))
+	case NetworkWhatsApp:
+		return len(chatID) >= 5 && chatID[len(chatID)-5:] == "@g.us"
+	default:
+		return chatID == "group:demo" || (len(chatID) > 6 && chatID[:6] == "group:")
+	}
 }
 
 // LoginUI bridges interactive login to the API/WebSocket layer.

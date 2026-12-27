@@ -26,6 +26,12 @@ export type Attachment = {
   thumbUrl?: string;
 };
 
+export type Reaction = {
+  emoji: string;
+  count: number;
+  fromSelf?: boolean;
+};
+
 export type Message = {
   ID: string;
   ConversationID: string;
@@ -34,12 +40,45 @@ export type Message = {
   RemoteMessageID: string;
   RemoteChatID: string;
   SenderRemoteID: string;
+  SenderName?: string;
   Direction: string;
   Text: string;
   SentAt: string;
   Attachments?: Attachment[];
   AttachmentsJSON?: string;
+  ReplyToRemoteID?: string | null;
+  EditedAt?: string | null;
+  DeletedAt?: string | null;
+  Reactions?: Reaction[];
+  ReactionsJSON?: string;
+  ReceiptStatus?: string;
+  AlbumID?: string | null;
 };
+
+export type Group = {
+  ID: string;
+  AccountID: string;
+  Network: string;
+  RemoteChatID: string;
+  Kind: string;
+  Title: string;
+  LastMessageAt?: string | null;
+  UnreadCount?: number;
+  LastText?: string;
+};
+
+export function messageReactions(m: Message): Reaction[] {
+  if (Array.isArray(m.Reactions) && m.Reactions.length > 0) return m.Reactions;
+  if (m.ReactionsJSON) {
+    try {
+      const parsed = JSON.parse(m.ReactionsJSON);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
 
 export function messageAttachments(m: Message): Attachment[] {
   if (Array.isArray(m.Attachments) && m.Attachments.length > 0) return m.Attachments;
@@ -104,6 +143,38 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return (data === null ? [] : data) as T;
 }
 
+async function sendTo(
+  path: string,
+  text: string,
+  network?: string,
+  file?: File,
+  replyTo?: string
+) {
+  if (file) {
+    const body = new FormData();
+    body.append("text", text);
+    if (network) body.append("network", network);
+    if (replyTo) body.append("replyTo", replyTo);
+    body.append("file", file);
+    const res = await fetch(path, { method: "POST", body });
+    if (!res.ok) {
+      let msg = res.statusText;
+      try {
+        const data = await res.json();
+        msg = data.error || msg;
+      } catch {
+        /* ignore */
+      }
+      throw new Error(msg);
+    }
+    return res.json();
+  }
+  return req(path, {
+    method: "POST",
+    body: JSON.stringify({ text, network, replyTo }),
+  });
+}
+
 export const api = {
   accounts: () => req<Account[]>("/api/accounts"),
   createAccount: (body: {
@@ -132,36 +203,30 @@ export const api = {
   persons: () => req<Person[]>("/api/persons"),
   person: (id: string) => req<Person>(`/api/persons/${id}`),
   identities: (id: string) => req<RemoteContact[]>(`/api/persons/${id}/identities`),
+  markPersonRead: (id: string) => req(`/api/persons/${id}/read`, { method: "POST" }),
+  groups: () => req<Group[]>("/api/groups"),
+  markConversationRead: (id: string) =>
+    req(`/api/conversations/${id}/read`, { method: "POST" }),
   timeline: (id: string, before?: string) => {
     const q = before ? `?before=${encodeURIComponent(before)}` : "";
     return req<{ messages: Message[]; next?: string }>(
       `/api/persons/${id}/timeline${q}`
     );
   },
-  send: async (id: string, text: string, network?: string, file?: File) => {
-    if (file) {
-      const body = new FormData();
-      body.append("text", text);
-      if (network) body.append("network", network);
-      body.append("file", file);
-      const res = await fetch(`/api/persons/${id}/messages`, { method: "POST", body });
-      if (!res.ok) {
-        let msg = res.statusText;
-        try {
-          const data = await res.json();
-          msg = data.error || msg;
-        } catch {
-          /* ignore */
-        }
-        throw new Error(msg);
-      }
-      return res.json();
-    }
-    return req(`/api/persons/${id}/messages`, {
-      method: "POST",
-      body: JSON.stringify({ text, network }),
-    });
+  conversationTimeline: (id: string, before?: string) => {
+    const q = before ? `?before=${encodeURIComponent(before)}` : "";
+    return req<{ messages: Message[]; next?: string }>(
+      `/api/conversations/${id}/timeline${q}`
+    );
   },
+  send: async (id: string, text: string, network?: string, file?: File, replyTo?: string) =>
+    sendTo(`/api/persons/${id}/messages`, text, network, file, replyTo),
+  sendConversation: async (
+    id: string,
+    text: string,
+    file?: File,
+    replyTo?: string
+  ) => sendTo(`/api/conversations/${id}/messages`, text, undefined, file, replyTo),
   merge: (targetId: string, sourceId: string) =>
     req("/api/persons/merge", {
       method: "POST",

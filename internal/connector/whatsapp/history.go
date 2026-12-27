@@ -6,14 +6,15 @@ import (
 	"time"
 
 	"github.com/gabrielegaetanofronze/arecibo/internal/connector"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
 
 const (
-	historyChatLimit    = 80
-	historyPerChat      = 60
+	historyChatLimit    = 200
+	historyPerChat      = 120
 	historyOnDemandWait = 8 * time.Second
 )
 
@@ -29,11 +30,53 @@ func skipHistoryChat(jid types.JID) bool {
 		return true
 	}
 	switch jid.Server {
-	case types.GroupServer, types.BroadcastServer, types.NewsletterServer:
+	case types.BroadcastServer, types.NewsletterServer:
 		return true
 	}
 	user := jid.User
 	return user == "status" || strings.HasSuffix(jid.String(), "@broadcast")
+}
+
+func isGroupJID(jid types.JID) bool {
+	return jid.Server == types.GroupServer
+}
+
+func replyToFromMessage(msg *waE2E.Message) string {
+	if msg == nil {
+		return ""
+	}
+	var ctx *waE2E.ContextInfo
+	switch {
+	case msg.ExtendedTextMessage != nil:
+		ctx = msg.ExtendedTextMessage.GetContextInfo()
+	case msg.ImageMessage != nil:
+		ctx = msg.ImageMessage.GetContextInfo()
+	case msg.VideoMessage != nil:
+		ctx = msg.VideoMessage.GetContextInfo()
+	case msg.AudioMessage != nil:
+		ctx = msg.AudioMessage.GetContextInfo()
+	case msg.DocumentMessage != nil:
+		ctx = msg.DocumentMessage.GetContextInfo()
+	}
+	if ctx == nil {
+		return ""
+	}
+	return ctx.GetStanzaID()
+}
+
+func albumIDFromMessage(msg *waE2E.Message) string {
+	if msg == nil {
+		return ""
+	}
+	if info := msg.GetMessageContextInfo(); info != nil && info.MessageAssociation != nil {
+		if key := info.MessageAssociation.GetParentMessageKey(); key != nil && key.GetID() != "" {
+			return key.GetID()
+		}
+	}
+	if msg.GetAlbumMessage() != nil {
+		return ""
+	}
+	return ""
 }
 
 func (c *Connector) messageFromEvent(v *events.Message, live bool) (connector.Message, bool) {
@@ -56,6 +99,8 @@ func (c *Connector) messageFromEvent(v *events.Message, live bool) (connector.Me
 	if v.Info.IsFromMe {
 		dir = connector.DirectionOutbound
 		sender = "self"
+	} else if isGroupJID(v.Info.Chat) {
+		sender = chatKey(v.Info.Sender)
 	}
 	var atts []connector.Attachment
 	if downloadable {
@@ -64,17 +109,25 @@ func (c *Connector) messageFromEvent(v *events.Message, live bool) (connector.Me
 		c.mu.Unlock()
 		atts = c.downloadAttachment(context.Background(), client, v.Message, kind, mime, filename)
 	}
-	return connector.Message{
+	msg := connector.Message{
 		Network:         c.Network(),
 		AccountID:       c.accountID,
 		RemoteChatID:    chatJID,
 		RemoteMessageID: v.Info.ID,
 		SenderRemoteID:  sender,
+		SenderName:      v.Info.PushName,
 		Direction:       dir,
 		Text:            text,
 		Attachments:     atts,
 		SentAt:          v.Info.Timestamp.UTC(),
-	}, true
+		ReplyTo:         replyToFromMessage(v.Message),
+		AlbumID:         albumIDFromMessage(v.Message),
+		IsGroup:         isGroupJID(v.Info.Chat),
+	}
+	if dir == connector.DirectionOutbound {
+		msg.ReceiptStatus = "sent"
+	}
+	return msg, true
 }
 
 func (c *Connector) handleHistorySync(evt *events.HistorySync) {
@@ -124,6 +177,7 @@ func (c *Connector) handleHistorySync(evt *events.HistorySync) {
 		if jid.User != "" && jid.Server == types.DefaultUserServer {
 			ct.Phone = "+" + jid.User
 		}
+		c.fillAvatar(context.Background(), &ct)
 		sink.OnContact(ct)
 
 		msgs := conv.GetMessages()
@@ -140,6 +194,7 @@ func (c *Connector) handleHistorySync(evt *events.HistorySync) {
 				continue
 			}
 			if msg, ok := c.messageFromEvent(parsed, false); ok {
+				msg.ChatTitle = name
 				batch = append(batch, msg)
 			}
 		}
@@ -204,8 +259,23 @@ func (c *Connector) requestOlderHistory(ctx context.Context, chatID string, befo
 	case <-wait:
 	case <-timer.C:
 	}
-	_ = before
-	return nil, nil
+	stored, err := c.store.MessagesForChatBefore(ctx, c.accountID, chatID, before, limit)
+	if err != nil {
+		return nil, nil
+	}
+	out := make([]connector.Message, 0, len(stored))
+	for _, m := range stored {
+		msg := connector.Message{
+			Network: m.Network, AccountID: m.AccountID, RemoteChatID: m.RemoteChatID,
+			RemoteMessageID: m.RemoteMessageID, SenderRemoteID: m.SenderRemoteID, SenderName: m.SenderName,
+			Direction: m.Direction, Text: m.Text, SentAt: m.SentAt, IsGroup: connector.IsGroupChat(m.Network, m.RemoteChatID),
+		}
+		if m.ReplyToRemoteID != nil {
+			msg.ReplyTo = *m.ReplyToRemoteID
+		}
+		out = append(out, msg)
+	}
+	return out, nil
 }
 
 func (c *Connector) signalHistoryWait() {

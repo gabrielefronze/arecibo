@@ -3,6 +3,7 @@ import { NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { api } from "./api/client";
 import { Icon } from "./components/ui";
 import AccountsPage from "./pages/AccountsPage";
+import GroupsPage from "./pages/GroupsPage";
 import PeoplePage from "./pages/PeoplePage";
 import SuggestionsPage from "./pages/SuggestionsPage";
 import SearchPage from "./pages/SearchPage";
@@ -63,6 +64,10 @@ export default function App() {
               <Icon name="people" />
               People
             </NavLink>
+            <NavLink to="/groups" className={({ isActive }) => (isActive || location.pathname.startsWith("/groups") ? "active" : "")}>
+              <Icon name="groups" />
+              Groups
+            </NavLink>
             <NavLink to="/search">
               <Icon name="search" />
               Search
@@ -111,6 +116,8 @@ export default function App() {
         <Routes>
           <Route path="/" element={<PeoplePage />} />
           <Route path="/people/:id" element={<PeoplePage />} />
+          <Route path="/groups" element={<GroupsPage />} />
+          <Route path="/groups/:id" element={<GroupsPage />} />
           <Route path="/accounts" element={<AccountsPage />} />
           <Route path="/suggestions" element={<SuggestionsPage />} />
           <Route path="/search" element={<SearchPage />} />

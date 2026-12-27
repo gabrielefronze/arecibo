@@ -1,6 +1,15 @@
-import { FormEvent, Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, Fragment, RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Attachment, Message, Person, RemoteContact, api, connectWS, messageAttachments } from "../api/client";
+import {
+  Attachment,
+  Message,
+  Person,
+  RemoteContact,
+  api,
+  connectWS,
+  messageAttachments,
+  messageReactions,
+} from "../api/client";
 import {
   Avatar,
   EmptyState,
@@ -25,6 +34,8 @@ export default function PeoplePage() {
   const [filter, setFilter] = useState("");
   const [error, setError] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [replyTo, setReplyTo] = useState<Message | null>(null);
+  const [typing, setTyping] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
   const messagesRef = useRef<Message[]>([]);
   const nextCursorRef = useRef<string | undefined>(undefined);
@@ -47,10 +58,14 @@ export default function PeoplePage() {
 
   useEffect(() => {
     refreshPeople();
-    const ws = connectWS((event) => {
-      if (event === "message" || event === "contact" || event === "history") {
+    const ws = connectWS((event, payload) => {
+      if (event === "message" || event === "contact" || event === "history" || event === "message_update" || event === "receipt") {
         refreshPeople();
         if (id) loadTimeline(id, true);
+      }
+      if (event === "typing") {
+        const p = payload as { personId?: string; typing?: boolean; senderName?: string };
+        if (p.personId === id) setTyping(p.typing ? `${p.senderName || "Someone"} is typing…` : "");
       }
     });
     return () => ws.close();
@@ -61,12 +76,17 @@ export default function PeoplePage() {
       setMessages([]);
       setNextCursor(undefined);
       setIdents([]);
+      setReplyTo(null);
+      setTyping("");
       return;
     }
     setMessages([]);
     setNextCursor(undefined);
+    setReplyTo(null);
+    setTyping("");
     loadTimeline(id, true);
     api.identities(id).then(setIdents).catch(() => setIdents([]));
+    api.markPersonRead(id).then(refreshPeople).catch(() => undefined);
   }, [id]);
 
   async function loadTimeline(personId: string, reset: boolean) {
@@ -101,9 +121,10 @@ export default function PeoplePage() {
     e.preventDefault();
     if (!id || (!text.trim() && !file)) return;
     try {
-      await api.send(id, text.trim(), network || undefined, file || undefined);
+      await api.send(id, text.trim(), network || undefined, file || undefined, replyTo?.RemoteMessageID);
       setText("");
       setFile(null);
+      setReplyTo(null);
       if (fileRef.current) fileRef.current.value = "";
       await loadTimeline(id, true);
       await refreshPeople();
@@ -123,6 +144,11 @@ export default function PeoplePage() {
   }
 
   const networks = Array.from(new Set(idents.map((i) => i.Network)));
+  const byRemote = useMemo(() => {
+    const map = new Map<string, Message>();
+    for (const m of messages) map.set(m.RemoteMessageID, m);
+    return map;
+  }, [messages]);
 
   return (
     <div className={`inbox ${id ? "has-selection" : ""}`}>
@@ -147,7 +173,7 @@ export default function PeoplePage() {
                 className={`convo ${p.ID === id ? "active" : ""} ${unread > 0 ? "has-unread" : ""}`}
                 onClick={() => navigate(`/people/${p.ID}`)}
               >
-                <Avatar name={name} seed={p.ID} size={40} />
+                <Avatar name={name} seed={p.ID} size={40} url={p.AvatarURL} />
                 <div className="convo-main">
                   <div className="convo-top">
                     <span className="convo-name">{name}</span>
@@ -206,16 +232,20 @@ export default function PeoplePage() {
         ) : (
           <>
             <header className="chat-header">
-              <Avatar name={selected.DisplayName || "Unnamed"} seed={selected.ID} size={40} />
+              <Avatar name={selected.DisplayName || "Unnamed"} seed={selected.ID} size={40} url={selected.AvatarURL} />
               <div className="chat-header-main">
                 <h2>{selected.DisplayName || "Unnamed"}</h2>
                 <div className="row">
-                  {idents.map((i) => (
-                    <NetworkBadge key={i.ID} network={i.Network}>
-                      {networkLabel(i.Network)}
-                      {i.PhoneE164 ? ` · ${i.PhoneE164}` : i.Username ? ` · @${i.Username}` : ""}
-                    </NetworkBadge>
-                  ))}
+                  {typing ? (
+                    <span className="typing-line">{typing}</span>
+                  ) : (
+                    idents.map((i) => (
+                      <NetworkBadge key={i.ID} network={i.Network}>
+                        {networkLabel(i.Network)}
+                        {i.PhoneE164 ? ` · ${i.PhoneE164}` : i.Username ? ` · @${i.Username}` : ""}
+                      </NetworkBadge>
+                    ))
+                  )}
                 </div>
               </div>
               {idents.length > 1 && (
@@ -241,101 +271,27 @@ export default function PeoplePage() {
               </div>
             )}
 
-            <div className="messages">
-              {messages.map((m, idx) => {
-                const day = new Date(m.SentAt).toDateString();
-                const nextDay = messages[idx + 1] && new Date(messages[idx + 1].SentAt).toDateString();
-                const newer = messages[idx - 1];
-                const showMeta =
-                  !newer ||
-                  newer.Direction !== m.Direction ||
-                  newer.Network !== m.Network ||
-                  new Date(newer.SentAt).getTime() - new Date(m.SentAt).getTime() > 5 * 60 * 1000;
-                return (
-                  <Fragment key={m.ID}>
-                    <div className={`bubble-wrap ${m.Direction} ${showMeta ? "group-end" : ""}`}>
-                      <div className={`bubble ${messageAttachments(m).length ? "has-media" : ""}`}>
-                        <MessageMedia attachments={messageAttachments(m)} />
-                        {m.Text ? m.Text : messageAttachments(m).length === 0 ? <em style={{ opacity: 0.7 }}>No text content</em> : null}
-                      </div>
-                      {showMeta && (
-                        <div className={`bubble-meta ${m.Network}`}>
-                          <Icon name={m.Network} size={11} />
-                          <span>{networkLabel(m.Network)}</span>
-                          <span className="sep-dot" />
-                          <span>{clockTime(m.SentAt)}</span>
-                        </div>
-                      )}
-                    </div>
-                    {day !== nextDay && <div className="day-sep">{dayLabel(m.SentAt)}</div>}
-                  </Fragment>
-                );
-              })}
-              {nextCursor && (
-                <button className="secondary sm load-older" onClick={() => loadTimeline(id!, false)}>
-                  <Icon name="chevronUp" size={14} />
-                  Load older messages
-                </button>
-              )}
-              {messages.length === 0 && (
-                <EmptyState icon="chat" title="No messages yet">
-                  Say hello. Your message will be delivered over the network you pick below.
-                </EmptyState>
-              )}
-            </div>
+            <MessageList
+              messages={messages}
+              byRemote={byRemote}
+              nextCursor={nextCursor}
+              onLoadOlder={() => loadTimeline(id!, false)}
+              onReply={setReplyTo}
+            />
 
-            <div className="composer-wrap">
-              {file && (
-                <div className="composer-file">
-                  <Icon name="file" size={14} />
-                  <span>{file.name}</span>
-                  <button
-                    type="button"
-                    className="ghost sm icon-btn"
-                    aria-label="Remove attachment"
-                    onClick={() => {
-                      setFile(null);
-                      if (fileRef.current) fileRef.current.value = "";
-                    }}
-                  >
-                    <Icon name="x" size={13} />
-                  </button>
-                </div>
-              )}
-              <form className="composer" onSubmit={onSend}>
-                <select value={network} onChange={(e) => setNetwork(e.target.value)} title="Send via">
-                  <option value="">Auto</option>
-                  {networks.map((n) => (
-                    <option key={n} value={n}>
-                      {networkLabel(n)}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  ref={fileRef}
-                  type="file"
-                  hidden
-                  onChange={(e) => setFile(e.target.files?.[0] || null)}
-                />
-                <button
-                  type="button"
-                  className="ghost icon-btn"
-                  title="Attach a file"
-                  aria-label="Attach a file"
-                  onClick={() => fileRef.current?.click()}
-                >
-                  <Icon name="paperclip" size={15} />
-                </button>
-                <input
-                  placeholder="Write a message…"
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
-                />
-                <button type="submit" disabled={!text.trim() && !file} aria-label="Send">
-                  <Icon name="send" size={15} />
-                </button>
-              </form>
-            </div>
+            <Composer
+              text={text}
+              setText={setText}
+              file={file}
+              setFile={setFile}
+              fileRef={fileRef}
+              replyTo={replyTo}
+              setReplyTo={setReplyTo}
+              network={network}
+              setNetwork={setNetwork}
+              networks={networks}
+              onSend={onSend}
+            />
           </>
         )}
       </section>
@@ -343,10 +299,216 @@ export default function PeoplePage() {
   );
 }
 
-function MessageMedia({ attachments }: { attachments: Attachment[] }) {
+export function albumAttachments(messages: Message[], m: Message): Attachment[] {
+  if (!m.AlbumID) return messageAttachments(m);
+  return messages.filter((x) => x.AlbumID === m.AlbumID).flatMap(messageAttachments);
+}
+
+export function MessageList({
+  messages,
+  byRemote,
+  nextCursor,
+  onLoadOlder,
+  onReply,
+  showSender,
+}: {
+  messages: Message[];
+  byRemote: Map<string, Message>;
+  nextCursor?: string;
+  onLoadOlder: () => void;
+  onReply: (m: Message) => void;
+  showSender?: boolean;
+}) {
+  const seenAlbums = new Set<string>();
+  return (
+    <div className="messages">
+      {messages.map((m, idx) => {
+        if (m.AlbumID) {
+          if (seenAlbums.has(m.AlbumID)) return null;
+          seenAlbums.add(m.AlbumID);
+        }
+        const day = new Date(m.SentAt).toDateString();
+        const nextDay = messages[idx + 1] && new Date(messages[idx + 1].SentAt).toDateString();
+        const newer = messages[idx - 1];
+        const showMeta =
+          !newer ||
+          newer.Direction !== m.Direction ||
+          newer.Network !== m.Network ||
+          new Date(newer.SentAt).getTime() - new Date(m.SentAt).getTime() > 5 * 60 * 1000;
+        const quoted = m.ReplyToRemoteID ? byRemote.get(m.ReplyToRemoteID) : undefined;
+        const atts = albumAttachments(messages, m);
+        const deleted = !!m.DeletedAt;
+        return (
+          <Fragment key={m.ID}>
+            <div className={`bubble-wrap ${m.Direction} ${showMeta ? "group-end" : ""}`}>
+              {showSender && m.Direction === "inbound" && m.SenderName && (
+                <div className="sender-name">{m.SenderName}</div>
+              )}
+              <div className={`bubble ${atts.length ? "has-media" : ""} ${deleted ? "deleted" : ""}`}>
+                {quoted && (
+                  <div className="quote">
+                    {quoted.DeletedAt ? "Message deleted" : quoted.Text || "Media"}
+                  </div>
+                )}
+                {!deleted && <MessageMedia attachments={atts} />}
+                {deleted ? (
+                  <em>Message deleted</em>
+                ) : m.Text ? (
+                  m.Text
+                ) : atts.length === 0 ? (
+                  <em style={{ opacity: 0.7 }}>No text content</em>
+                ) : null}
+                {m.EditedAt && !deleted && <span className="edited-flag">edited</span>}
+              </div>
+              {messageReactions(m).length > 0 && (
+                <div className="reaction-row">
+                  {messageReactions(m).map((r) => (
+                    <span key={r.emoji} className="reaction-chip">
+                      {r.emoji} {r.count > 1 ? r.count : ""}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="bubble-actions">
+                <button type="button" className="ghost sm" onClick={() => onReply(m)}>
+                  Reply
+                </button>
+              </div>
+              {showMeta && (
+                <div className={`bubble-meta ${m.Network}`}>
+                  <Icon name={m.Network} size={11} />
+                  <span>{networkLabel(m.Network)}</span>
+                  <span className="sep-dot" />
+                  <span>{clockTime(m.SentAt)}</span>
+                  {m.Direction === "outbound" && m.ReceiptStatus && (
+                    <>
+                      <span className="sep-dot" />
+                      <span className="receipt">{receiptLabel(m.ReceiptStatus)}</span>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+            {day !== nextDay && <div className="day-sep">{dayLabel(m.SentAt)}</div>}
+          </Fragment>
+        );
+      })}
+      {nextCursor && (
+        <button className="secondary sm load-older" onClick={onLoadOlder}>
+          <Icon name="chevronUp" size={14} />
+          Load older messages
+        </button>
+      )}
+      {messages.length === 0 && (
+        <EmptyState icon="chat" title="No messages yet">
+          Say hello. Your message will be delivered over the network you pick below.
+        </EmptyState>
+      )}
+    </div>
+  );
+}
+
+function receiptLabel(status: string) {
+  if (status === "read") return "Read";
+  if (status === "delivered") return "Delivered";
+  return "Sent";
+}
+
+export function Composer({
+  text,
+  setText,
+  file,
+  setFile,
+  fileRef,
+  replyTo,
+  setReplyTo,
+  network,
+  setNetwork,
+  networks,
+  onSend,
+}: {
+  text: string;
+  setText: (v: string) => void;
+  file: File | null;
+  setFile: (v: File | null) => void;
+  fileRef: RefObject<HTMLInputElement>;
+  replyTo: Message | null;
+  setReplyTo: (v: Message | null) => void;
+  network?: string;
+  setNetwork?: (v: string) => void;
+  networks?: string[];
+  onSend: (e: FormEvent) => void;
+}) {
+  return (
+    <div className="composer-wrap">
+      {replyTo && (
+        <div className="composer-file">
+          <span>Replying to {replyTo.Text || "media"}</span>
+          <button type="button" className="ghost sm icon-btn" aria-label="Cancel reply" onClick={() => setReplyTo(null)}>
+            <Icon name="x" size={13} />
+          </button>
+        </div>
+      )}
+      {file && (
+        <div className="composer-file">
+          <Icon name="file" size={14} />
+          <span>{file.name}</span>
+          <button
+            type="button"
+            className="ghost sm icon-btn"
+            aria-label="Remove attachment"
+            onClick={() => {
+              setFile(null);
+              if (fileRef.current) fileRef.current.value = "";
+            }}
+          >
+            <Icon name="x" size={13} />
+          </button>
+        </div>
+      )}
+      <form className="composer" onSubmit={onSend}>
+        {networks && setNetwork && (
+          <select value={network} onChange={(e) => setNetwork(e.target.value)} title="Send via">
+            <option value="">Auto</option>
+            {networks.map((n) => (
+              <option key={n} value={n}>
+                {networkLabel(n)}
+              </option>
+            ))}
+          </select>
+        )}
+        <input
+          ref={fileRef}
+          type="file"
+          hidden
+          onChange={(e) => setFile(e.target.files?.[0] || null)}
+        />
+        <button
+          type="button"
+          className="ghost icon-btn"
+          title="Attach a file"
+          aria-label="Attach a file"
+          onClick={() => fileRef.current?.click()}
+        >
+          <Icon name="paperclip" size={15} />
+        </button>
+        <input
+          placeholder="Write a message…"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+        />
+        <button type="submit" disabled={!text.trim() && !file} aria-label="Send">
+          <Icon name="send" size={15} />
+        </button>
+      </form>
+    </div>
+  );
+}
+
+export function MessageMedia({ attachments }: { attachments: Attachment[] }) {
   if (!attachments.length) return null;
   return (
-    <div className="media-stack">
+    <div className={`media-stack ${attachments.length > 1 ? "album" : ""}`}>
       {attachments.map((att, i) => {
         const url = att.url;
         if (att.kind === "image" && url) {

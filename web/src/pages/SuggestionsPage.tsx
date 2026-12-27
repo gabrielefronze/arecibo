@@ -47,7 +47,7 @@ export default function SuggestionsPage() {
         <section className="card">
           {items.length === 0 ? (
             <EmptyState icon="check" title="You're all caught up">
-              New suggestions appear when Arecibo finds matching phone numbers or names across networks.
+              New suggestions appear when Arecibo finds matching phone numbers, usernames, or names across networks.
             </EmptyState>
           ) : (
             <div className="list">

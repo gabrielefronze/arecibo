@@ -12,9 +12,7 @@ import (
 )
 
 func (c *Connector) sendTextFallback(ctx context.Context, client *whatsmeow.Client, jid types.JID, content connector.OutgoingContent, msgID types.MessageID) (connector.Message, error) {
-	protoMsg := &waE2E.Message{
-		Conversation: proto.String(content.Text),
-	}
+	protoMsg := whatsappTextMessage(content)
 	resp, err := client.SendMessage(ctx, jid, protoMsg, whatsmeow.SendRequestExtra{ID: msgID})
 	if err != nil {
 		return connector.Message{}, err
@@ -41,4 +39,35 @@ func (c *Connector) sendTextFallback(ctx context.Context, client *whatsmeow.Clie
 		sink.OnMessage(msg)
 	}
 	return msg, nil
+}
+
+func whatsappTextMessage(content connector.OutgoingContent) *waE2E.Message {
+	if content.ReplyTo == "" {
+		return &waE2E.Message{Conversation: proto.String(content.Text)}
+	}
+	return &waE2E.Message{
+		ExtendedTextMessage: &waE2E.ExtendedTextMessage{
+			Text: proto.String(content.Text),
+			ContextInfo: &waE2E.ContextInfo{
+				StanzaID: proto.String(content.ReplyTo),
+			},
+		},
+	}
+}
+
+func applyReplyContext(msg *waE2E.Message, replyTo string) {
+	if msg == nil || replyTo == "" {
+		return
+	}
+	ctx := &waE2E.ContextInfo{StanzaID: proto.String(replyTo)}
+	switch {
+	case msg.ImageMessage != nil:
+		msg.ImageMessage.ContextInfo = ctx
+	case msg.VideoMessage != nil:
+		msg.VideoMessage.ContextInfo = ctx
+	case msg.AudioMessage != nil:
+		msg.AudioMessage.ContextInfo = ctx
+	case msg.DocumentMessage != nil:
+		msg.DocumentMessage.ContextInfo = ctx
+	}
 }

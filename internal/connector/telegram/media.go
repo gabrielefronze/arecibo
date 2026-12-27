@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -173,10 +174,25 @@ func (c *Connector) sendMedia(ctx context.Context, peer tg.InputPeerClass, conte
 			Attributes: attrs,
 		}
 	}
-	return client.API().MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
+	req := &tg.MessagesSendMediaRequest{
 		Peer:     peer,
 		Media:    media,
 		Message:  content.Text,
 		RandomID: randomID(),
-	})
+	}
+	if reply := telegramReplyTo(content.ReplyTo); reply != nil {
+		req.ReplyTo = reply
+	}
+	return client.API().MessagesSendMedia(ctx, req)
+}
+
+func telegramReplyTo(replyTo string) tg.InputReplyToClass {
+	if replyTo == "" {
+		return nil
+	}
+	id, err := strconv.Atoi(replyTo)
+	if err != nil || id == 0 {
+		return nil
+	}
+	return &tg.InputReplyToMessage{ReplyToMsgID: id}
 }

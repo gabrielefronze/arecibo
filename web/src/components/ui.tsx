@@ -1,6 +1,14 @@
 import { ReactNode } from "react";
 
 const paths: Record<string, ReactNode> = {
+  groups: (
+    <>
+      <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+    </>
+  ),
   people: (
     <>
       <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
@@ -130,8 +138,30 @@ export function initials(name: string) {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
-export function Avatar({ name, seed, size = 36 }: { name: string; seed?: string; size?: number }) {
+export function Avatar({
+  name,
+  seed,
+  size = 36,
+  url,
+}: {
+  name: string;
+  seed?: string;
+  size?: number;
+  url?: string | null;
+}) {
   const hue = avatarHues[hash(seed || name) % avatarHues.length];
+  if (url) {
+    return (
+      <img
+        className="avatar avatar-img"
+        src={url}
+        alt=""
+        width={size}
+        height={size}
+        style={{ width: size, height: size }}
+      />
+    );
+  }
   return (
     <div
       className="avatar"

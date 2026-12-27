@@ -10,11 +10,13 @@ func scanAccount(row interface{ Scan(dest ...any) error }) (Account, error) {
 	var a Account
 	var created, updated string
 	var blob []byte
-	err := row.Scan(&a.ID, &a.Network, &a.DisplayName, &a.Status, &blob, &a.MetaJSON, &created, &updated)
+	var desired int
+	err := row.Scan(&a.ID, &a.Network, &a.DisplayName, &a.Status, &blob, &a.MetaJSON, &desired, &created, &updated)
 	if err != nil {
 		return a, err
 	}
 	a.SessionBlob = blob
+	a.DesiredRunning = desired != 0
 	a.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
 	a.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
 	return a, nil
@@ -27,16 +29,20 @@ func (s *Store) CreateAccount(ctx context.Context, a Account) error {
 	if a.Status == "" {
 		a.Status = "disconnected"
 	}
+	desired := 0
+	if a.DesiredRunning {
+		desired = 1
+	}
 	_, err := s.DB.ExecContext(ctx, `
-		INSERT INTO accounts(id, network, display_name, status, session_blob, meta_json)
-		VALUES(?, ?, ?, ?, ?, ?)
-	`, a.ID, a.Network, a.DisplayName, a.Status, a.SessionBlob, a.MetaJSON)
+		INSERT INTO accounts(id, network, display_name, status, session_blob, meta_json, desired_running)
+		VALUES(?, ?, ?, ?, ?, ?, ?)
+	`, a.ID, a.Network, a.DisplayName, a.Status, a.SessionBlob, a.MetaJSON, desired)
 	return err
 }
 
 func (s *Store) GetAccount(ctx context.Context, id string) (Account, error) {
 	row := s.DB.QueryRowContext(ctx, `
-		SELECT id, network, display_name, status, session_blob, meta_json, created_at, updated_at
+		SELECT id, network, display_name, status, session_blob, meta_json, desired_running, created_at, updated_at
 		FROM accounts WHERE id = ?
 	`, id)
 	return scanAccount(row)
@@ -44,7 +50,7 @@ func (s *Store) GetAccount(ctx context.Context, id string) (Account, error) {
 
 func (s *Store) ListAccounts(ctx context.Context) ([]Account, error) {
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT id, network, display_name, status, session_blob, meta_json, created_at, updated_at
+		SELECT id, network, display_name, status, session_blob, meta_json, desired_running, created_at, updated_at
 		FROM accounts ORDER BY created_at
 	`)
 	if err != nil {
@@ -66,6 +72,17 @@ func (s *Store) UpdateAccountStatus(ctx context.Context, id, status string) erro
 	_, err := s.DB.ExecContext(ctx, `
 		UPDATE accounts SET status = ?, updated_at = ? WHERE id = ?
 	`, status, nowUTC(), id)
+	return err
+}
+
+func (s *Store) SetAccountDesiredRunning(ctx context.Context, id string, running bool) error {
+	desired := 0
+	if running {
+		desired = 1
+	}
+	_, err := s.DB.ExecContext(ctx, `
+		UPDATE accounts SET desired_running = ?, updated_at = ? WHERE id = ?
+	`, desired, nowUTC(), id)
 	return err
 }
 

@@ -51,13 +51,13 @@ func (s *Seeder) Seed(ctx context.Context) (Result, error) {
 
 	if err := s.Store.CreateAccount(ctx, store.Account{
 		ID: tgID, Network: connector.NetworkTelegram,
-		DisplayName: "Demo Telegram", Status: "logged_in", MetaJSON: string(tgCfg),
+		DisplayName: "Demo Telegram", Status: "logged_in", MetaJSON: string(tgCfg), DesiredRunning: true,
 	}); err != nil {
 		return Result{}, err
 	}
 	if err := s.Store.CreateAccount(ctx, store.Account{
 		ID: waID, Network: connector.NetworkWhatsApp,
-		DisplayName: "Demo WhatsApp", Status: "logged_in", MetaJSON: string(waCfg),
+		DisplayName: "Demo WhatsApp", Status: "logged_in", MetaJSON: string(waCfg), DesiredRunning: true,
 	}); err != nil {
 		return Result{}, err
 	}

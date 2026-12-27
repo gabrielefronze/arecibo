@@ -140,6 +140,7 @@ func (c *Connector) sendMedia(ctx context.Context, client *whatsmeow.Client, jid
 			FileLength:    &uploaded.FileLength,
 		}
 	}
+	applyReplyContext(protoMsg, content.ReplyTo)
 	resp, err := client.SendMessage(ctx, jid, protoMsg, whatsmeow.SendRequestExtra{ID: msgID})
 	if err != nil {
 		return connector.Message{}, err

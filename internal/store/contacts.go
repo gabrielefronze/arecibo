@@ -80,6 +80,26 @@ func (s *Store) GetRemoteContactByRemote(ctx context.Context, network, accountID
 	return scanRemoteContact(row)
 }
 
+func (s *Store) FindRemoteContactsByUsername(ctx context.Context, username string) ([]RemoteContact, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id, account_id, network, remote_id, display_name, phone_e164, username, avatar_url, meta_json, created_at, updated_at
+		FROM remote_contacts WHERE username = ? COLLATE NOCASE
+	`, username)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RemoteContact
+	for rows.Next() {
+		c, err := scanRemoteContact(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) FindRemoteContactsByPhone(ctx context.Context, phoneE164 string) ([]RemoteContact, error) {
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT id, account_id, network, remote_id, display_name, phone_e164, username, avatar_url, meta_json, created_at, updated_at

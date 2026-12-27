@@ -75,6 +75,9 @@ func (r *Resolver) ResolveContact(ctx context.Context, c store.RemoteContact) (p
 	if c.ID == "" {
 		c.ID = uuid.NewString()
 	}
+	if strings.Contains(c.MetaJSON, `"kind":"group"`) {
+		c.PhoneE164 = nil
+	}
 
 	upserted, isNew, err := r.Store.UpsertRemoteContact(ctx, c)
 	if err != nil {
@@ -98,6 +101,10 @@ func (r *Resolver) ResolveContact(ctx context.Context, c store.RemoteContact) (p
 				return "", false, err
 			} else if target != "" {
 				return target, false, nil
+			}
+			if !strings.Contains(c.MetaJSON, `"kind":"group"`) {
+				_ = r.suggestMerges(ctx, p)
+				_ = r.suggestUsernameMerges(ctx, c, p.ID)
 			}
 			return p.ID, false, nil
 		}
@@ -136,7 +143,10 @@ func (r *Resolver) ResolveContact(ctx context.Context, c store.RemoteContact) (p
 		return "", false, err
 	}
 
-	_ = r.suggestMerges(ctx, person)
+	if !strings.Contains(c.MetaJSON, `"kind":"group"`) {
+		_ = r.suggestMerges(ctx, person)
+		_ = r.suggestUsernameMerges(ctx, c, person.ID)
+	}
 	return person.ID, true, nil
 }
 
@@ -181,6 +191,37 @@ func pickDisplayName(c store.RemoteContact) string {
 		return *c.PhoneE164
 	}
 	return c.RemoteID
+}
+
+func (r *Resolver) suggestUsernameMerges(ctx context.Context, c store.RemoteContact, personID string) error {
+	if c.Username == nil || strings.TrimSpace(*c.Username) == "" {
+		return nil
+	}
+	matches, err := r.Store.FindRemoteContactsByUsername(ctx, strings.TrimSpace(*c.Username))
+	if err != nil {
+		return err
+	}
+	for _, m := range matches {
+		if m.ID == c.ID {
+			continue
+		}
+		other, err := r.Store.GetPersonForRemoteContact(ctx, m.ID)
+		if err != nil || other.ID == personID {
+			continue
+		}
+		blocked, err := r.Store.IsMergeBlocked(ctx, personID, other.ID)
+		if err != nil || blocked {
+			continue
+		}
+		_ = r.Store.UpsertMergeSuggestion(ctx, store.MergeSuggestion{
+			ID:        uuid.NewString(),
+			PersonAID: personID,
+			PersonBID: other.ID,
+			Reason:    "same_username",
+			Score:     1,
+		})
+	}
+	return nil
 }
 
 func (r *Resolver) suggestMerges(ctx context.Context, person store.Person) error {

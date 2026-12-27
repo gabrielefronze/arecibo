@@ -112,6 +112,12 @@ func (s *Store) ListPersons(ctx context.Context) ([]PersonListItem, error) {
 				WHERE pi4.person_id = p.id AND c.kind = 'direct'
 			) AS unread
 		FROM persons p
+		WHERE EXISTS (
+			SELECT 1 FROM person_identities pi
+			JOIN remote_contacts rc ON rc.id = pi.remote_contact_id
+			WHERE pi.person_id = p.id
+			  AND COALESCE(rc.meta_json, '{}') NOT LIKE '%"kind":"group"%'
+		)
 		ORDER BY last_at IS NULL, last_at DESC, p.display_name COLLATE NOCASE
 	`)
 	if err != nil {

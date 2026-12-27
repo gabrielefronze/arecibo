@@ -158,8 +158,23 @@ func (c *Connector) Start(ctx context.Context, sink connector.EventSink) error {
 		Network: c.Network(), AccountID: c.accountID, State: connector.StatusConnected,
 	})
 
+	_ = client.SendPresence(runCtx, types.PresenceAvailable)
 	if contacts, err := c.Contacts(runCtx); err == nil {
 		for _, ct := range contacts {
+			c.fillAvatar(runCtx, &ct)
+			sink.OnContact(ct)
+		}
+	}
+	if groups, err := client.GetJoinedGroups(runCtx); err == nil {
+		for _, g := range groups {
+			if g == nil {
+				continue
+			}
+			ct := connector.RemoteContact{
+				Network: c.Network(), AccountID: c.accountID,
+				RemoteID: chatKey(g.JID), DisplayName: g.Name,
+			}
+			c.fillAvatar(runCtx, &ct)
 			sink.OnContact(ct)
 		}
 	}
@@ -181,11 +196,13 @@ func (c *Connector) handleEvent(evt any) {
 	}
 	switch v := evt.(type) {
 	case *events.Message:
-		if msg, ok := c.messageFromEvent(v, true); ok {
-			sink.OnMessage(msg)
-		}
+		c.handleLiveMessage(v)
 	case *events.HistorySync:
 		go c.handleHistorySync(v)
+	case *events.Receipt:
+		c.handleReceipt(v)
+	case *events.ChatPresence:
+		c.handleTyping(v)
 	case *events.Connected:
 		sink.OnStatus(connector.Status{
 			Network: c.Network(), AccountID: c.accountID, State: connector.StatusConnected,
@@ -239,7 +256,7 @@ func (c *Connector) Contacts(ctx context.Context) ([]connector.RemoteContact, er
 			RemoteID:    jid.ToNonAD().String(),
 			DisplayName: name,
 		}
-		if jid.User != "" {
+		if jid.User != "" && jid.Server == types.DefaultUserServer {
 			ct.Phone = "+" + jid.User
 		}
 		out = append(out, ct)

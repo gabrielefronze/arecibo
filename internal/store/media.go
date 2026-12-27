@@ -41,7 +41,8 @@ func (s *Store) GetMediaFile(ctx context.Context, id string) (MediaFile, error) 
 func (s *Store) LatestDirectMessage(ctx context.Context, personID string) (Message, error) {
 	row := s.DB.QueryRowContext(ctx, `
 		SELECT m.id, m.conversation_id, m.account_id, m.network, m.remote_message_id, m.remote_chat_id,
-			m.sender_remote_id, m.direction, m.text, m.attachments_json, m.reply_to_remote_id, m.sent_at, m.raw_json, m.created_at
+			m.sender_remote_id, m.direction, m.text, m.attachments_json, m.reply_to_remote_id, m.sent_at, m.raw_json, m.created_at,
+			m.edited_at, m.deleted_at, m.reactions_json, m.receipt_status, m.album_id, m.sender_name
 		FROM messages m
 		JOIN conversations c ON c.id = m.conversation_id
 		JOIN person_identities pi ON pi.remote_contact_id = c.remote_contact_id
