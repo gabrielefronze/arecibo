@@ -87,6 +87,7 @@ type Status struct {
 // EventSink receives live events from a running connector.
 type EventSink interface {
 	OnMessage(Message)
+	OnHistory([]Message)
 	OnContact(RemoteContact)
 	OnStatus(Status)
 }

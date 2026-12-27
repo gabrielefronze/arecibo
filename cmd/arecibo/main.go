@@ -117,6 +117,7 @@ func main() {
 	}
 
 	tl := timeline.New(st, mgr)
+	tl.Ingest = ing
 	srv := api.NewServer(st, ident, ing, tl, mgr, hub, web.FS(), log)
 	srv.DemoEnabled = *demoMode
 	srv.Media = mediaStore

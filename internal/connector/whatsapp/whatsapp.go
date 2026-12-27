@@ -25,10 +25,11 @@ type Connector struct {
 	store     *store.Store
 	media     *media.Store
 
-	mu     sync.Mutex
-	client *whatsmeow.Client
-	cancel context.CancelFunc
-	sink   connector.EventSink
+	mu          sync.Mutex
+	client      *whatsmeow.Client
+	cancel      context.CancelFunc
+	sink        connector.EventSink
+	historyWait chan struct{}
 }
 
 type Options struct {
@@ -180,33 +181,11 @@ func (c *Connector) handleEvent(evt any) {
 	}
 	switch v := evt.(type) {
 	case *events.Message:
-		msg := v.Message
-		text, kind, mime, filename, downloadable := c.extractMedia(msg)
-		chatJID := v.Info.Chat.String()
-		sender := v.Info.Sender.User
-		dir := connector.DirectionInbound
-		if v.Info.IsFromMe {
-			dir = connector.DirectionOutbound
-			sender = "self"
+		if msg, ok := c.messageFromEvent(v, true); ok {
+			sink.OnMessage(msg)
 		}
-		var atts []connector.Attachment
-		if downloadable {
-			c.mu.Lock()
-			client := c.client
-			c.mu.Unlock()
-			atts = c.downloadAttachment(context.Background(), client, msg, kind, mime, filename)
-		}
-		sink.OnMessage(connector.Message{
-			Network:         c.Network(),
-			AccountID:       c.accountID,
-			RemoteChatID:    chatJID,
-			RemoteMessageID: v.Info.ID,
-			SenderRemoteID:  sender,
-			Direction:       dir,
-			Text:            text,
-			Attachments:     atts,
-			SentAt:          v.Info.Timestamp.UTC(),
-		})
+	case *events.HistorySync:
+		go c.handleHistorySync(v)
 	case *events.Connected:
 		sink.OnStatus(connector.Status{
 			Network: c.Network(), AccountID: c.accountID, State: connector.StatusConnected,
@@ -269,9 +248,7 @@ func (c *Connector) Contacts(ctx context.Context) ([]connector.RemoteContact, er
 }
 
 func (c *Connector) History(ctx context.Context, chatID string, before time.Time, limit int) ([]connector.Message, error) {
-	// whatsmeow does not expose full history fetch the same way; return empty.
-	// Live messages and device sync populate the timeline over time.
-	return nil, nil
+	return c.requestOlderHistory(ctx, chatID, before, limit)
 }
 
 func (c *Connector) Send(ctx context.Context, chatID string, content connector.OutgoingContent) (connector.Message, error) {

@@ -173,6 +173,35 @@ func TestIngestStoresAttachments(t *testing.T) {
 	}
 }
 
+func TestOnHistoryDoesNotIncrementUnread(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	_ = st.CreateAccount(ctx, store.Account{ID: "tg", Network: "telegram", DisplayName: "TG"})
+	svc := New(st, identity.New(st, "US"), nopHub{}, nil)
+	svc.OnContact(connector.RemoteContact{
+		Network: "telegram", AccountID: "tg", RemoteID: "1001", DisplayName: "Alice", Phone: "+15551234567",
+	})
+	svc.OnHistory([]connector.Message{{
+		Network: "telegram", AccountID: "tg", RemoteChatID: "1001", RemoteMessageID: "h1",
+		SenderRemoteID: "1001", Direction: connector.DirectionInbound, Text: "old hello",
+		SentAt: time.Now().Add(-24 * time.Hour),
+	}})
+	people, err := st.ListPersons(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(people) != 1 || people[0].LastText != "old hello" {
+		t.Fatalf("preview = %+v", people)
+	}
+	if people[0].UnreadCount != 0 {
+		t.Fatalf("history should not mark unread, got %d", people[0].UnreadCount)
+	}
+}
+
 func mustContactID(t *testing.T, st *store.Store, network, account, remote string) string {
 	t.Helper()
 	rc, err := st.GetRemoteContactByRemote(context.Background(), network, account, remote)

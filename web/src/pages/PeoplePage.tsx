@@ -26,6 +26,10 @@ export default function PeoplePage() {
   const [error, setError] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const messagesRef = useRef<Message[]>([]);
+  const nextCursorRef = useRef<string | undefined>(undefined);
+  messagesRef.current = messages;
+  nextCursorRef.current = nextCursor;
 
   const selected = useMemo(() => people.find((p) => p.ID === id), [people, id]);
 
@@ -55,18 +59,36 @@ export default function PeoplePage() {
   useEffect(() => {
     if (!id) {
       setMessages([]);
+      setNextCursor(undefined);
       setIdents([]);
       return;
     }
+    setMessages([]);
+    setNextCursor(undefined);
     loadTimeline(id, true);
     api.identities(id).then(setIdents).catch(() => setIdents([]));
   }, [id]);
 
   async function loadTimeline(personId: string, reset: boolean) {
     try {
-      const page = await api.timeline(personId, reset ? undefined : nextCursor);
-      setNextCursor(page.next);
-      setMessages((prev) => (reset ? page.messages : [...prev, ...page.messages]));
+      const page = await api.timeline(personId, reset ? undefined : nextCursorRef.current);
+      if (reset) {
+        const latest = page.messages;
+        const latestIds = new Set(latest.map((m) => m.ID));
+        const oldestLatest = latest[latest.length - 1];
+        const kept = messagesRef.current.filter((m) => {
+          if (latestIds.has(m.ID) || !oldestLatest) return false;
+          return (
+            m.SentAt < oldestLatest.SentAt ||
+            (m.SentAt === oldestLatest.SentAt && m.ID < oldestLatest.ID)
+          );
+        });
+        setMessages([...latest, ...kept]);
+        setNextCursor(kept.length > 0 ? nextCursorRef.current : page.next);
+      } else {
+        setNextCursor(page.next);
+        setMessages((prev) => [...prev, ...page.messages]);
+      }
       if (reset && page.messages[0]) {
         setNetwork(page.messages[0].Network);
       }

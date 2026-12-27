@@ -36,8 +36,15 @@ func New(st *store.Store, id *identity.Resolver, hub Broadcaster, log *slog.Logg
 
 func (s *Service) OnMessage(msg connector.Message) {
 	ctx := context.Background()
-	if err := s.ingestMessage(ctx, msg); err != nil {
+	if err := s.ingestMessage(ctx, msg, false); err != nil {
 		s.Log.Error("ingest message", "err", err, "network", msg.Network, "remoteId", msg.RemoteMessageID)
+	}
+}
+
+func (s *Service) OnHistory(msgs []connector.Message) {
+	ctx := context.Background()
+	if _, err := s.IngestHistory(ctx, msgs); err != nil {
+		s.Log.Error("ingest history", "err", err, "count", len(msgs))
 	}
 }
 
@@ -96,7 +103,7 @@ func (s *Service) ingestContact(ctx context.Context, c connector.RemoteContact) 
 	return nil
 }
 
-func (s *Service) ingestMessage(ctx context.Context, msg connector.Message) error {
+func (s *Service) ingestMessage(ctx context.Context, msg connector.Message, history bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -180,7 +187,7 @@ func (s *Service) ingestMessage(ctx context.Context, msg connector.Message) erro
 		return nil
 	}
 
-	_ = s.Store.TouchConversation(ctx, conv.ID, msg.SentAt, msg.Direction == connector.DirectionInbound)
+	_ = s.Store.TouchConversation(ctx, conv.ID, msg.SentAt, !history && msg.Direction == connector.DirectionInbound)
 
 	if s.Hub != nil {
 		s.Hub.Broadcast("message", map[string]any{
@@ -197,7 +204,7 @@ func (s *Service) IngestHistory(ctx context.Context, msgs []connector.Message) (
 	for _, msg := range msgs {
 		before := s.Hub
 		s.Hub = nil
-		err := s.ingestMessage(ctx, msg)
+		err := s.ingestMessage(ctx, msg, true)
 		s.Hub = before
 		if err != nil {
 			return n, err

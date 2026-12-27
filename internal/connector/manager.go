@@ -154,6 +154,14 @@ func (m *Manager) Send(ctx context.Context, accountID, chatID string, content Ou
 	return c.Send(ctx, chatID, content)
 }
 
+func (m *Manager) History(ctx context.Context, accountID, chatID string, before time.Time, limit int) ([]Message, error) {
+	c, ok := m.Get(accountID)
+	if !ok {
+		return nil, fmt.Errorf("unknown account %s", accountID)
+	}
+	return c.History(ctx, chatID, before, limit)
+}
+
 func (m *Manager) StopAll() {
 	m.mu.Lock()
 	ids := make([]string, 0, len(m.cancels))

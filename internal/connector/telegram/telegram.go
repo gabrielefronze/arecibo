@@ -74,6 +74,7 @@ type Connector struct {
 	cancel context.CancelFunc
 	sink   connector.EventSink
 	selfID int64
+	peers  map[string]tg.InputPeerClass
 }
 
 type Options struct {
@@ -109,6 +110,7 @@ func Factory(opts Options) connector.Factory {
 			store:       opts.Store,
 			box:         opts.Box,
 			media:       opts.Media,
+			peers:       map[string]tg.InputPeerClass{},
 		}, nil
 	}
 }
@@ -270,6 +272,8 @@ func (c *Connector) Start(ctx context.Context, sink connector.EventSink) error {
 			}
 		}
 
+		go c.syncRecentHistory(ctx, sink)
+
 		api := client.API()
 		return gaps.Run(ctx, api, self.ID, updates.AuthOptions{IsBot: false})
 	})
@@ -283,21 +287,10 @@ func (c *Connector) handleMessage(ctx context.Context, e tg.Entities, msg tg.Mes
 	if m == nil {
 		return
 	}
-	peerID, chatID := peerKeys(m.PeerID)
+	_, chatID := peerKeys(m.PeerID)
 	if chatID == "" {
 		return
 	}
-	dir := connector.DirectionInbound
-	sender := peerID
-	if m.Out {
-		dir = connector.DirectionOutbound
-		sender = "self"
-	} else if m.FromID != nil {
-		sender, _ = peerKeys(m.FromID)
-	}
-
-	text := m.Message
-	sentAt := time.Unix(int64(m.Date), 0).UTC()
 
 	c.mu.Lock()
 	sink := c.sink
@@ -306,21 +299,11 @@ func (c *Connector) handleMessage(ctx context.Context, e tg.Entities, msg tg.Mes
 	if sink == nil {
 		return
 	}
-	var atts []connector.Attachment
+	var api *tg.Client
 	if client != nil {
-		atts = c.attachmentsFromMessage(ctx, client.API(), m)
+		api = client.API()
 	}
-	sink.OnMessage(connector.Message{
-		Network:         c.Network(),
-		AccountID:       c.accountID,
-		RemoteChatID:    chatID,
-		RemoteMessageID: strconv.Itoa(m.ID),
-		SenderRemoteID:  sender,
-		Direction:       dir,
-		Text:            text,
-		Attachments:     atts,
-		SentAt:          sentAt,
-	})
+	sink.OnMessage(c.messageFromTG(ctx, api, chatID, m))
 }
 
 func peerKeys(peer tg.PeerClass) (userOrChatID, chatKey string) {
@@ -374,6 +357,7 @@ func (c *Connector) Contacts(ctx context.Context) ([]connector.RemoteContact, er
 		if user.LastName != "" {
 			name += " " + user.LastName
 		}
+		c.rememberUser(user)
 		ct := connector.RemoteContact{
 			Network:     c.Network(),
 			AccountID:   c.accountID,
@@ -392,68 +376,17 @@ func (c *Connector) Contacts(ctx context.Context) ([]connector.RemoteContact, er
 	return out, nil
 }
 
-func (c *Connector) History(ctx context.Context, chatID string, before time.Time, limit int) ([]connector.Message, error) {
-	c.mu.Lock()
-	client := c.client
-	c.mu.Unlock()
-	if client == nil {
-		return nil, fmt.Errorf("telegram client not running")
-	}
-	if limit <= 0 {
-		limit = 50
-	}
-	peer, err := c.resolvePeer(ctx, chatID)
-	if err != nil {
-		return nil, err
-	}
-	hist, err := client.API().MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{
-		Peer:  peer,
-		Limit: limit,
-	})
-	if err != nil {
-		return nil, err
-	}
-	var messages []tg.MessageClass
-	switch h := hist.(type) {
-	case *tg.MessagesMessages:
-		messages = h.Messages
-	case *tg.MessagesMessagesSlice:
-		messages = h.Messages
-	case *tg.MessagesChannelMessages:
-		messages = h.Messages
-	}
-	out := make([]connector.Message, 0, len(messages))
-	for _, mc := range messages {
-		m, ok := mc.(*tg.Message)
-		if !ok {
-			continue
-		}
-		dir := connector.DirectionInbound
-		sender := chatID
-		if m.Out {
-			dir = connector.DirectionOutbound
-			sender = "self"
-		}
-		out = append(out, connector.Message{
-			Network:         c.Network(),
-			AccountID:       c.accountID,
-			RemoteChatID:    chatID,
-			RemoteMessageID: strconv.Itoa(m.ID),
-			SenderRemoteID:  sender,
-			Direction:       dir,
-			Text:            m.Message,
-			SentAt:          time.Unix(int64(m.Date), 0).UTC(),
-		})
-	}
-	return out, nil
-}
-
 func (c *Connector) resolvePeer(ctx context.Context, chatID string) (tg.InputPeerClass, error) {
+	c.mu.Lock()
+	if peer, ok := c.peers[chatID]; ok {
+		c.mu.Unlock()
+		return peer, nil
+	}
+	c.mu.Unlock()
 	id, err := strconv.ParseInt(chatID, 10, 64)
 	if err != nil {
 		return nil, fmt.Errorf("unsupported chat id %q", chatID)
 	}
-	// Best-effort: treat as user. Full dialog peer cache can be added later.
 	return &tg.InputPeerUser{UserID: id}, nil
 }
 

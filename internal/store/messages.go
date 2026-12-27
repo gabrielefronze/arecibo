@@ -192,6 +192,18 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 	return out, rows.Err()
 }
 
+func (s *Store) OldestMessageForChat(ctx context.Context, accountID, remoteChatID string) (Message, error) {
+	row := s.DB.QueryRowContext(ctx, `
+		SELECT id, conversation_id, account_id, network, remote_message_id, remote_chat_id,
+			sender_remote_id, direction, text, attachments_json, reply_to_remote_id, sent_at, raw_json, created_at
+		FROM messages
+		WHERE account_id = ? AND remote_chat_id = ?
+		ORDER BY sent_at ASC, id ASC
+		LIMIT 1
+	`, accountID, remoteChatID)
+	return scanMessageRow(row)
+}
+
 func (s *Store) MostRecentNetworkForPerson(ctx context.Context, personID string) (network, accountID, remoteChatID string, err error) {
 	err = s.DB.QueryRowContext(ctx, `
 		SELECT c.network, c.account_id, c.remote_chat_id

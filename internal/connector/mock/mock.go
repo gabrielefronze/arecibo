@@ -122,7 +122,7 @@ func (c *Connector) Start(ctx context.Context, sink connector.EventSink) error {
 	// Seed a short history once on start for demo accounts.
 	if c.cfg["demo"] == "1" {
 		for _, ct := range contacts {
-			for _, msg := range c.seedHistory(c.network, c.accountID, ct.RemoteID) {
+			for _, msg := range c.seedHistory(c.network, c.accountID, ct.RemoteID, true) {
 				sink.OnMessage(msg)
 			}
 		}
@@ -166,21 +166,25 @@ func defaultContacts(network, accountID string) []connector.RemoteContact {
 	}
 }
 
-func (c *Connector) seedHistory(network, accountID, chatID string) []connector.Message {
+func (c *Connector) seedHistory(network, accountID, chatID string, includeMedia bool) []connector.Message {
 	now := time.Now().UTC()
 	switch {
 	case network == connector.NetworkTelegram && chatID == "1001":
 		return []connector.Message{
+			msg(network, accountID, chatID, "tg-a0", connector.DirectionInbound, "Booked the table for Thursday.", now.Add(-26*time.Hour)),
 			msg(network, accountID, chatID, "tg-a1", connector.DirectionInbound, "Hey — are we still on for Thursday?", now.Add(-3*time.Hour)),
 			msg(network, accountID, chatID, "tg-a2", connector.DirectionOutbound, "Yes, 6pm works.", now.Add(-2*time.Hour-40*time.Minute)),
 			msg(network, accountID, chatID, "tg-a3", connector.DirectionInbound, "Perfect, see you then.", now.Add(-2*time.Hour)),
 		}
 	case network == connector.NetworkWhatsApp && (chatID == "15551234567@s.whatsapp.net" || chatID == "15551234567"):
 		photo := msg(network, accountID, chatID, "wa-a3", connector.DirectionInbound, "Here's the building entrance.", now.Add(-70*time.Minute))
-		if att, err := c.saveDemoPhoto(); err == nil {
-			photo.Attachments = []connector.Attachment{att}
+		if includeMedia {
+			if att, err := c.saveDemoPhoto(); err == nil {
+				photo.Attachments = []connector.Attachment{att}
+			}
 		}
 		return []connector.Message{
+			msg(network, accountID, chatID, "wa-a0", connector.DirectionInbound, "I'll share the pin once I get there.", now.Add(-25*time.Hour)),
 			msg(network, accountID, chatID, "wa-a1", connector.DirectionInbound, "Also sending the address on WhatsApp.", now.Add(-90*time.Minute)),
 			msg(network, accountID, chatID, "wa-a2", connector.DirectionOutbound, "Got it, thanks!", now.Add(-80*time.Minute)),
 			photo,
@@ -230,18 +234,16 @@ func (c *Connector) History(ctx context.Context, chatID string, before time.Time
 	if limit <= 0 {
 		limit = 20
 	}
-	out := make([]connector.Message, 0, limit)
-	for i := limit; i > 0; i-- {
-		out = append(out, connector.Message{
-			Network:         c.Network(),
-			AccountID:       c.accountID,
-			RemoteChatID:    chatID,
-			RemoteMessageID: fmt.Sprintf("hist-%s-%d", chatID, i),
-			SenderRemoteID:  chatID,
-			Direction:       connector.DirectionInbound,
-			Text:            fmt.Sprintf("History message %d from %s", i, chatID),
-			SentAt:          time.Now().Add(-time.Duration(i) * time.Hour),
-		})
+	seeded := c.seedHistory(c.network, c.accountID, chatID, false)
+	out := make([]connector.Message, 0, len(seeded))
+	for _, msg := range seeded {
+		if !before.IsZero() && !msg.SentAt.Before(before) {
+			continue
+		}
+		out = append(out, msg)
+	}
+	if len(out) > limit {
+		out = out[len(out)-limit:]
 	}
 	return out, nil
 }

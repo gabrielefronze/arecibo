@@ -6,12 +6,14 @@ import (
 	"time"
 
 	"github.com/gabrielegaetanofronze/arecibo/internal/connector"
+	"github.com/gabrielegaetanofronze/arecibo/internal/ingest"
 	"github.com/gabrielegaetanofronze/arecibo/internal/store"
 )
 
 type Service struct {
 	Store   *store.Store
 	Manager *connector.Manager
+	Ingest  *ingest.Service
 }
 
 func New(st *store.Store, mgr *connector.Manager) *Service {
@@ -24,9 +26,19 @@ type Page struct {
 }
 
 func (s *Service) Get(ctx context.Context, personID string, before *store.TimelineCursor, limit int, includeGroups bool) (Page, error) {
+	if limit <= 0 {
+		limit = 50
+	}
 	msgs, err := s.Store.PersonTimeline(ctx, personID, before, limit, includeGroups)
 	if err != nil {
 		return Page{}, err
+	}
+	if s.shouldBackfill(msgs, before, limit) {
+		s.backfill(ctx, personID, before, limit)
+		msgs, err = s.Store.PersonTimeline(ctx, personID, before, limit, includeGroups)
+		if err != nil {
+			return Page{}, err
+		}
 	}
 	if msgs == nil {
 		msgs = []store.Message{}
@@ -38,6 +50,36 @@ func (s *Service) Get(ctx context.Context, personID string, before *store.Timeli
 		page.Next = &cur
 	}
 	return page, nil
+}
+
+func (s *Service) shouldBackfill(msgs []store.Message, before *store.TimelineCursor, limit int) bool {
+	if s.Manager == nil || s.Ingest == nil {
+		return false
+	}
+	if before == nil {
+		return len(msgs) == 0
+	}
+	return len(msgs) < limit
+}
+
+func (s *Service) backfill(ctx context.Context, personID string, before *store.TimelineCursor, limit int) {
+	idents, err := s.Store.ListIdentitiesForPerson(ctx, personID)
+	if err != nil {
+		return
+	}
+	var cutoff time.Time
+	if before != nil {
+		cutoff = before.SentAt
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	for _, ident := range idents {
+		msgs, err := s.Manager.History(syncCtx, ident.AccountID, ident.RemoteID, cutoff, limit)
+		if err != nil || len(msgs) == 0 {
+			continue
+		}
+		_, _ = s.Ingest.IngestHistory(syncCtx, msgs)
+	}
 }
 
 func encodeCursor(t time.Time, id string) string {
