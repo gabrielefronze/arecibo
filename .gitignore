@@ -1,5 +1,6 @@
 bin/
 data/
+data-media/
 web/node_modules/
 web/dist/assets/
 *.db
