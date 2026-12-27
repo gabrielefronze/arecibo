@@ -24,7 +24,7 @@ type Page struct {
 }
 
 func (s *Service) Get(ctx context.Context, personID string, before *store.TimelineCursor, limit int, includeGroups bool) (Page, error) {
-msgs, err := s.Store.PersonTimeline(ctx, personID, before, limit, includeGroups)
+	msgs, err := s.Store.PersonTimeline(ctx, personID, before, limit, includeGroups)
 	if err != nil {
 		return Page{}, err
 	}
@@ -67,9 +67,22 @@ func DecodeCursor(s string) (*store.TimelineCursor, error) {
 }
 
 type SendRequest struct {
-	Text    string `json:"text"`
-	Network string `json:"network,omitempty"`
-	ReplyTo string `json:"replyTo,omitempty"`
+	Text     string `json:"text"`
+	Network  string `json:"network,omitempty"`
+	ReplyTo  string `json:"replyTo,omitempty"`
+	File     []byte `json:"-"`
+	Filename string `json:"filename,omitempty"`
+	MIME     string `json:"mime,omitempty"`
+}
+
+func (r SendRequest) outgoing() connector.OutgoingContent {
+	return connector.OutgoingContent{
+		Text:     r.Text,
+		ReplyTo:  r.ReplyTo,
+		File:     r.File,
+		Filename: r.Filename,
+		MIME:     r.MIME,
+	}
 }
 
 func (s *Service) Send(ctx context.Context, personID string, req SendRequest) (connector.Message, error) {
@@ -100,10 +113,7 @@ func (s *Service) Send(ctx context.Context, personID string, req SendRequest) (c
 				return connector.Message{}, fmt.Errorf("no identity on network %s", req.Network)
 			}
 		}
-		return s.Manager.Send(ctx, chosen.AccountID, chosen.RemoteID, connector.OutgoingContent{
-			Text:    req.Text,
-			ReplyTo: req.ReplyTo,
-		})
+		return s.Manager.Send(ctx, chosen.AccountID, chosen.RemoteID, req.outgoing())
 	}
 
 	chosen := convs[0]
@@ -120,8 +130,5 @@ func (s *Service) Send(ctx context.Context, personID string, req SendRequest) (c
 			return connector.Message{}, fmt.Errorf("no conversation on network %s", req.Network)
 		}
 	}
-	return s.Manager.Send(ctx, chosen.AccountID, chosen.RemoteChatID, connector.OutgoingContent{
-		Text:    req.Text,
-		ReplyTo: req.ReplyTo,
-	})
+	return s.Manager.Send(ctx, chosen.AccountID, chosen.RemoteChatID, req.outgoing())
 }

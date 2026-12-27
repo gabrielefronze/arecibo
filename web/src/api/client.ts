@@ -17,6 +17,15 @@ export type Person = {
   UnreadCount?: number;
 };
 
+export type Attachment = {
+  kind: string;
+  mime?: string;
+  url?: string;
+  filename?: string;
+  size?: number;
+  thumbUrl?: string;
+};
+
 export type Message = {
   ID: string;
   ConversationID: string;
@@ -28,7 +37,32 @@ export type Message = {
   Direction: string;
   Text: string;
   SentAt: string;
+  Attachments?: Attachment[];
+  AttachmentsJSON?: string;
 };
+
+export function messageAttachments(m: Message): Attachment[] {
+  if (Array.isArray(m.Attachments) && m.Attachments.length > 0) return m.Attachments;
+  if (m.AttachmentsJSON) {
+    try {
+      const parsed = JSON.parse(m.AttachmentsJSON);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+export function mediaPreview(m: Message): string {
+  if (m.Text?.trim()) return m.Text;
+  const att = messageAttachments(m)[0];
+  if (!att) return "";
+  if (att.kind === "image") return "Photo";
+  if (att.kind === "video") return "Video";
+  if (att.kind === "audio") return "Audio";
+  return att.filename || "File";
+}
 
 export type RemoteContact = {
   ID: string;
@@ -104,11 +138,30 @@ export const api = {
       `/api/persons/${id}/timeline${q}`
     );
   },
-  send: (id: string, text: string, network?: string) =>
-    req(`/api/persons/${id}/messages`, {
+  send: async (id: string, text: string, network?: string, file?: File) => {
+    if (file) {
+      const body = new FormData();
+      body.append("text", text);
+      if (network) body.append("network", network);
+      body.append("file", file);
+      const res = await fetch(`/api/persons/${id}/messages`, { method: "POST", body });
+      if (!res.ok) {
+        let msg = res.statusText;
+        try {
+          const data = await res.json();
+          msg = data.error || msg;
+        } catch {
+          /* ignore */
+        }
+        throw new Error(msg);
+      }
+      return res.json();
+    }
+    return req(`/api/persons/${id}/messages`, {
       method: "POST",
       body: JSON.stringify({ text, network }),
-    }),
+    });
+  },
   merge: (targetId: string, sourceId: string) =>
     req("/api/persons/merge", {
       method: "POST",

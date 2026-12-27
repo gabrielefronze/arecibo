@@ -65,8 +65,15 @@ type RemoteContact struct {
 
 // OutgoingContent is what the UI/API asks a connector to send.
 type OutgoingContent struct {
-	Text    string `json:"text"`
-	ReplyTo string `json:"replyTo,omitempty"`
+	Text     string `json:"text"`
+	ReplyTo  string `json:"replyTo,omitempty"`
+	File     []byte `json:"-"`
+	Filename string `json:"filename,omitempty"`
+	MIME     string `json:"mime,omitempty"`
+}
+
+func (c OutgoingContent) HasFile() bool {
+	return len(c.File) > 0
 }
 
 // Status describes connector connectivity.

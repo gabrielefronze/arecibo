@@ -128,3 +128,56 @@ func TestUnifiedTimelineAcrossNetworks(t *testing.T) {
 		t.Fatalf("timeline missing networks: %+v", networks)
 	}
 }
+
+func TestIngestStoresAttachments(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	_ = st.CreateAccount(ctx, store.Account{ID: "wa", Network: "whatsapp", DisplayName: "WA"})
+	ident := identity.New(st, "US")
+	svc := New(st, ident, nopHub{}, nil)
+	svc.OnContact(connector.RemoteContact{
+		Network: "whatsapp", AccountID: "wa", RemoteID: "1555@s.whatsapp.net", DisplayName: "Alice", Phone: "+15551234567",
+	})
+	svc.OnMessage(connector.Message{
+		Network: "whatsapp", AccountID: "wa", RemoteChatID: "1555@s.whatsapp.net",
+		RemoteMessageID: "pic1", SenderRemoteID: "1555", Direction: connector.DirectionInbound,
+		Text: "look", SentAt: time.Now(),
+		Attachments: []connector.Attachment{{
+			Kind: "image", MIME: "image/png", URL: "/api/media/abc", Filename: "pic.png", Size: 12,
+		}},
+	})
+	person, err := st.GetPersonForRemoteContact(ctx, mustContactID(t, st, "whatsapp", "wa", "1555@s.whatsapp.net"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := st.PersonTimeline(ctx, person.ID, nil, 10, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("got %d messages", len(msgs))
+	}
+	if msgs[0].AttachmentsJSON == "" || msgs[0].AttachmentsJSON == "[]" {
+		t.Fatalf("attachments not stored: %q", msgs[0].AttachmentsJSON)
+	}
+	people, err := st.ListPersons(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(people) != 1 || people[0].LastText != "look" {
+		t.Fatalf("preview = %+v", people)
+	}
+}
+
+func mustContactID(t *testing.T, st *store.Store, network, account, remote string) string {
+	t.Helper()
+	rc, err := st.GetRemoteContactByRemote(context.Background(), network, account, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rc.ID
+}

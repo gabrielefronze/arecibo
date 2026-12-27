@@ -1,6 +1,6 @@
-import { FormEvent, Fragment, useEffect, useMemo, useState } from "react";
+import { FormEvent, Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Message, Person, RemoteContact, api, connectWS } from "../api/client";
+import { Attachment, Message, Person, RemoteContact, api, connectWS, messageAttachments } from "../api/client";
 import {
   Avatar,
   EmptyState,
@@ -24,6 +24,8 @@ export default function PeoplePage() {
   const [network, setNetwork] = useState("");
   const [filter, setFilter] = useState("");
   const [error, setError] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   const selected = useMemo(() => people.find((p) => p.ID === id), [people, id]);
 
@@ -75,10 +77,12 @@ export default function PeoplePage() {
 
   async function onSend(e: FormEvent) {
     e.preventDefault();
-    if (!id || !text.trim()) return;
+    if (!id || (!text.trim() && !file)) return;
     try {
-      await api.send(id, text.trim(), network || undefined);
+      await api.send(id, text.trim(), network || undefined, file || undefined);
       setText("");
+      setFile(null);
+      if (fileRef.current) fileRef.current.value = "";
       await loadTimeline(id, true);
       await refreshPeople();
     } catch (err: any) {
@@ -228,7 +232,10 @@ export default function PeoplePage() {
                 return (
                   <Fragment key={m.ID}>
                     <div className={`bubble-wrap ${m.Direction} ${showMeta ? "group-end" : ""}`}>
-                      <div className="bubble">{m.Text || <em style={{ opacity: 0.7 }}>No text content</em>}</div>
+                      <div className={`bubble ${messageAttachments(m).length ? "has-media" : ""}`}>
+                        <MessageMedia attachments={messageAttachments(m)} />
+                        {m.Text ? m.Text : messageAttachments(m).length === 0 ? <em style={{ opacity: 0.7 }}>No text content</em> : null}
+                      </div>
                       {showMeta && (
                         <div className={`bubble-meta ${m.Network}`}>
                           <Icon name={m.Network} size={11} />
@@ -256,6 +263,23 @@ export default function PeoplePage() {
             </div>
 
             <div className="composer-wrap">
+              {file && (
+                <div className="composer-file">
+                  <Icon name="file" size={14} />
+                  <span>{file.name}</span>
+                  <button
+                    type="button"
+                    className="ghost sm icon-btn"
+                    aria-label="Remove attachment"
+                    onClick={() => {
+                      setFile(null);
+                      if (fileRef.current) fileRef.current.value = "";
+                    }}
+                  >
+                    <Icon name="x" size={13} />
+                  </button>
+                </div>
+              )}
               <form className="composer" onSubmit={onSend}>
                 <select value={network} onChange={(e) => setNetwork(e.target.value)} title="Send via">
                   <option value="">Auto</option>
@@ -266,11 +290,26 @@ export default function PeoplePage() {
                   ))}
                 </select>
                 <input
+                  ref={fileRef}
+                  type="file"
+                  hidden
+                  onChange={(e) => setFile(e.target.files?.[0] || null)}
+                />
+                <button
+                  type="button"
+                  className="ghost icon-btn"
+                  title="Attach a file"
+                  aria-label="Attach a file"
+                  onClick={() => fileRef.current?.click()}
+                >
+                  <Icon name="paperclip" size={15} />
+                </button>
+                <input
                   placeholder="Write a message…"
                   value={text}
                   onChange={(e) => setText(e.target.value)}
                 />
-                <button type="submit" disabled={!text.trim()} aria-label="Send">
+                <button type="submit" disabled={!text.trim() && !file} aria-label="Send">
                   <Icon name="send" size={15} />
                 </button>
               </form>
@@ -278,6 +317,32 @@ export default function PeoplePage() {
           </>
         )}
       </section>
+    </div>
+  );
+}
+
+function MessageMedia({ attachments }: { attachments: Attachment[] }) {
+  if (!attachments.length) return null;
+  return (
+    <div className="media-stack">
+      {attachments.map((att, i) => {
+        const url = att.url;
+        if (att.kind === "image" && url) {
+          return <img key={i} className="media-image" src={url} alt={att.filename || "Photo"} />;
+        }
+        if (att.kind === "video" && url) {
+          return <video key={i} className="media-video" src={url} controls />;
+        }
+        if (att.kind === "audio" && url) {
+          return <audio key={i} className="media-audio" src={url} controls />;
+        }
+        return (
+          <a key={i} className="media-file" href={url || undefined} download={att.filename || "file"} target="_blank" rel="noreferrer">
+            <Icon name="file" size={16} />
+            <span>{att.filename || "File"}</span>
+          </a>
+        );
+      })}
     </div>
   );
 }

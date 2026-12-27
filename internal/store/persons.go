@@ -144,7 +144,18 @@ func (s *Store) ListPersons(ctx context.Context) ([]PersonListItem, error) {
 		}
 		out = append(out, item)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if latest, err := s.LatestDirectMessage(ctx, out[i].ID); err == nil {
+			out[i].LastText = previewText(latest.Text, latest.AttachmentsJSON)
+		}
+	}
+	return out, nil
 }
 
 func splitCSV(s string) []string {

@@ -1,5 +1,5 @@
 import { FormEvent, ReactNode, useState } from "react";
-import { Message, api } from "../api/client";
+import { Message, api, mediaPreview } from "../api/client";
 import { EmptyState, ErrorBanner, Icon, NetworkIcon, NetworkBadge, PageHeader } from "../components/ui";
 
 function highlight(text: string, q: string): ReactNode {
@@ -82,7 +82,7 @@ export default function SearchPage() {
                           })}
                         </span>
                       </div>
-                      <div className="result-text">{highlight(m.Text, searched)}</div>
+                      <div className="result-text">{highlight(mediaPreview(m) || m.Text, searched)}</div>
                     </div>
                   </div>
                 ))}

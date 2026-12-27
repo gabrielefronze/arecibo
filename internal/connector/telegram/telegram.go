@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gabrielegaetanofronze/arecibo/internal/connector"
+	"github.com/gabrielegaetanofronze/arecibo/internal/media"
 	"github.com/gabrielegaetanofronze/arecibo/internal/secrets"
 	"github.com/gabrielegaetanofronze/arecibo/internal/store"
 	"github.com/gotd/td/session"
@@ -66,6 +67,7 @@ type Connector struct {
 	loginMethod string // "qr" (default) or "phone"
 	store       *store.Store
 	box         *secrets.Box
+	media       *media.Store
 
 	mu     sync.Mutex
 	client *telegram.Client
@@ -79,6 +81,7 @@ type Options struct {
 	Box     *secrets.Box
 	APIID   int
 	APIHash string
+	Media   *media.Store
 }
 
 func Factory(opts Options) connector.Factory {
@@ -105,6 +108,7 @@ func Factory(opts Options) connector.Factory {
 			loginMethod: method,
 			store:       opts.Store,
 			box:         opts.Box,
+			media:       opts.Media,
 		}, nil
 	}
 }
@@ -224,7 +228,7 @@ func (c *Connector) Start(ctx context.Context, sink connector.EventSink) error {
 	c.mu.Unlock()
 
 	storage := &sessionStorage{store: c.store, accountID: c.accountID, box: c.box}
-dispatcher := tg.NewUpdateDispatcher()
+	dispatcher := tg.NewUpdateDispatcher()
 	gaps := updates.New(updates.Config{
 		Handler: dispatcher,
 	})
@@ -241,11 +245,11 @@ dispatcher := tg.NewUpdateDispatcher()
 	c.mu.Unlock()
 
 	dispatcher.OnNewMessage(func(ctx context.Context, e tg.Entities, u *tg.UpdateNewMessage) error {
-		c.handleMessage(e, u.Message)
+		c.handleMessage(ctx, e, u.Message)
 		return nil
 	})
 	dispatcher.OnNewChannelMessage(func(ctx context.Context, e tg.Entities, u *tg.UpdateNewChannelMessage) error {
-		c.handleMessage(e, u.Message)
+		c.handleMessage(ctx, e, u.Message)
 		return nil
 	})
 
@@ -271,7 +275,7 @@ dispatcher := tg.NewUpdateDispatcher()
 	})
 }
 
-func (c *Connector) handleMessage(e tg.Entities, msg tg.MessageClass) {
+func (c *Connector) handleMessage(ctx context.Context, e tg.Entities, msg tg.MessageClass) {
 	m, ok := msg.(*tg.Message)
 	if !ok || m.Out && m.PeerID == nil {
 		// still process outbound
@@ -297,9 +301,14 @@ func (c *Connector) handleMessage(e tg.Entities, msg tg.MessageClass) {
 
 	c.mu.Lock()
 	sink := c.sink
+	client := c.client
 	c.mu.Unlock()
 	if sink == nil {
 		return
+	}
+	var atts []connector.Attachment
+	if client != nil {
+		atts = c.attachmentsFromMessage(ctx, client.API(), m)
 	}
 	sink.OnMessage(connector.Message{
 		Network:         c.Network(),
@@ -309,6 +318,7 @@ func (c *Connector) handleMessage(e tg.Entities, msg tg.MessageClass) {
 		SenderRemoteID:  sender,
 		Direction:       dir,
 		Text:            text,
+		Attachments:     atts,
 		SentAt:          sentAt,
 	})
 }
@@ -458,17 +468,31 @@ func (c *Connector) Send(ctx context.Context, chatID string, content connector.O
 	if err != nil {
 		return connector.Message{}, err
 	}
-	upd, err := client.API().MessagesSendMessage(ctx, &tg.MessagesSendMessageRequest{
-		Peer:    peer,
-		Message: content.Text,
-		RandomID: time.Now().UnixNano(),
-	})
-	if err != nil {
-		return connector.Message{}, err
+	var (
+		upd     tg.UpdatesClass
+		errSend error
+	)
+	if content.HasFile() {
+		upd, errSend = c.sendMedia(ctx, peer, content)
+	} else {
+		upd, errSend = client.API().MessagesSendMessage(ctx, &tg.MessagesSendMessageRequest{
+			Peer:     peer,
+			Message:  content.Text,
+			RandomID: time.Now().UnixNano(),
+		})
+	}
+	if errSend != nil {
+		return connector.Message{}, errSend
 	}
 	remoteID := fmt.Sprintf("out-%d", time.Now().UnixNano())
 	if u, ok := upd.(*tg.UpdateShortSentMessage); ok {
 		remoteID = strconv.Itoa(u.ID)
+	}
+	var atts []connector.Attachment
+	if content.HasFile() && c.media != nil {
+		if att, err := c.media.Save(ctx, c.accountID, content.Filename, content.MIME, "", content.File); err == nil {
+			atts = []connector.Attachment{att}
+		}
 	}
 	msg := connector.Message{
 		Network:         c.Network(),
@@ -478,6 +502,7 @@ func (c *Connector) Send(ctx context.Context, chatID string, content connector.O
 		SenderRemoteID:  "self",
 		Direction:       connector.DirectionOutbound,
 		Text:            content.Text,
+		Attachments:     atts,
 		ReplyTo:         content.ReplyTo,
 		SentAt:          time.Now().UTC(),
 	}

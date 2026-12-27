@@ -15,6 +15,7 @@ import (
 	"github.com/gabrielegaetanofronze/arecibo/internal/demo"
 	"github.com/gabrielegaetanofronze/arecibo/internal/identity"
 	"github.com/gabrielegaetanofronze/arecibo/internal/ingest"
+	"github.com/gabrielegaetanofronze/arecibo/internal/media"
 	"github.com/gabrielegaetanofronze/arecibo/internal/store"
 	"github.com/gabrielegaetanofronze/arecibo/internal/timeline"
 	"github.com/go-chi/chi/v5"
@@ -35,6 +36,7 @@ type Server struct {
 	DefaultRegion string
 	DemoEnabled   bool
 	Demo          *demo.Seeder
+	Media         *media.Store
 
 	mu            sync.Mutex
 	loginSessions map[string]*LoginSession
@@ -106,6 +108,7 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/suggestions/{id}/accept", s.acceptSuggestion)
 
 		r.Get("/search", s.search)
+		r.Get("/media/{id}", s.serveMedia)
 
 		r.Get("/demo", s.demoStatus)
 		r.Post("/demo/seed", s.demoSeed)
@@ -376,18 +379,21 @@ func (s *Server) personTimeline(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, page)
+	writeJSON(w, 200, map[string]any{
+		"messages": decorateMessages(page.Messages),
+		"next":     page.Next,
+	})
 }
 
 func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	var req timeline.SendRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, 400, "invalid json")
+	req, err := parseSendRequest(r)
+	if err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
-	if req.Text == "" {
-		writeErr(w, 400, "text required")
+	if req.Text == "" && len(req.File) == 0 {
+		writeErr(w, 400, "text or file required")
 		return
 	}
 	msg, err := s.Timeline.Send(r.Context(), id, req)
@@ -530,7 +536,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	if msgs == nil {
 		msgs = []store.Message{}
 	}
-	writeJSON(w, 200, msgs)
+	writeJSON(w, 200, decorateMessages(msgs))
 }
 
 func (s *Server) ws(w http.ResponseWriter, r *http.Request) {

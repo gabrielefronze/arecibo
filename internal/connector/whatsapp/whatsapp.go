@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gabrielegaetanofronze/arecibo/internal/connector"
+	"github.com/gabrielegaetanofronze/arecibo/internal/media"
 	"github.com/gabrielegaetanofronze/arecibo/internal/store"
 	"github.com/skip2/go-qrcode"
 	"go.mau.fi/whatsmeow"
@@ -22,6 +23,7 @@ type Connector struct {
 	accountID string
 	dbPath    string
 	store     *store.Store
+	media     *media.Store
 
 	mu     sync.Mutex
 	client *whatsmeow.Client
@@ -30,8 +32,9 @@ type Connector struct {
 }
 
 type Options struct {
-	Store      *store.Store
-	DataDir    string
+	Store   *store.Store
+	DataDir string
+	Media   *media.Store
 }
 
 func Factory(opts Options) connector.Factory {
@@ -44,6 +47,7 @@ func Factory(opts Options) connector.Factory {
 			accountID: accountID,
 			dbPath:    dbPath,
 			store:     opts.Store,
+			media:     opts.Media,
 		}, nil
 	}
 }
@@ -177,18 +181,20 @@ func (c *Connector) handleEvent(evt any) {
 	switch v := evt.(type) {
 	case *events.Message:
 		msg := v.Message
-		text := ""
-		if msg.GetConversation() != "" {
-			text = msg.GetConversation()
-		} else if msg.ExtendedTextMessage != nil {
-			text = msg.ExtendedTextMessage.GetText()
-		}
+		text, kind, mime, filename, downloadable := c.extractMedia(msg)
 		chatJID := v.Info.Chat.String()
 		sender := v.Info.Sender.User
 		dir := connector.DirectionInbound
 		if v.Info.IsFromMe {
 			dir = connector.DirectionOutbound
 			sender = "self"
+		}
+		var atts []connector.Attachment
+		if downloadable {
+			c.mu.Lock()
+			client := c.client
+			c.mu.Unlock()
+			atts = c.downloadAttachment(context.Background(), client, msg, kind, mime, filename)
 		}
 		sink.OnMessage(connector.Message{
 			Network:         c.Network(),
@@ -198,6 +204,7 @@ func (c *Connector) handleEvent(evt any) {
 			SenderRemoteID:  sender,
 			Direction:       dir,
 			Text:            text,
+			Attachments:     atts,
 			SentAt:          v.Info.Timestamp.UTC(),
 		})
 	case *events.Connected:
@@ -279,5 +286,8 @@ func (c *Connector) Send(ctx context.Context, chatID string, content connector.O
 		jid = types.NewJID(chatID, types.DefaultUserServer)
 	}
 	msgID := client.GenerateMessageID()
+	if content.HasFile() {
+		return c.sendMedia(ctx, client, jid, content, msgID)
+	}
 	return c.sendTextFallback(ctx, client, jid, content, msgID)
 }

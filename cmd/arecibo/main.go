@@ -24,6 +24,7 @@ import (
 	"github.com/gabrielegaetanofronze/arecibo/internal/demo"
 	"github.com/gabrielegaetanofronze/arecibo/internal/identity"
 	"github.com/gabrielegaetanofronze/arecibo/internal/ingest"
+	"github.com/gabrielegaetanofronze/arecibo/internal/media"
 	"github.com/gabrielegaetanofronze/arecibo/internal/secrets"
 	"github.com/gabrielegaetanofronze/arecibo/internal/store"
 	"github.com/gabrielegaetanofronze/arecibo/internal/timeline"
@@ -92,24 +93,33 @@ func main() {
 	ing := ingest.New(st, ident, hub, log)
 	mgr := connector.NewManager(ing, log)
 
-	mgr.RegisterFactory(connector.NetworkMock, mock.Factory)
+	mediaStore, err := media.New(st, filepath.Join(*dataDir, "media"))
+	if err != nil {
+		log.Error("media store", "err", err)
+		os.Exit(1)
+	}
+
+	mockOpts := mock.Options{Media: mediaStore}
+	mgr.RegisterFactory(connector.NetworkMock, mock.Factory(mockOpts))
 	if *demoMode {
 		log.Info("demo mode enabled: Telegram and WhatsApp use simulated accounts")
-		mgr.RegisterFactory(connector.NetworkTelegram, mock.SimulatedFactory(connector.NetworkTelegram))
-		mgr.RegisterFactory(connector.NetworkWhatsApp, mock.SimulatedFactory(connector.NetworkWhatsApp))
+		mgr.RegisterFactory(connector.NetworkTelegram, mock.SimulatedFactory(connector.NetworkTelegram, mockOpts))
+		mgr.RegisterFactory(connector.NetworkWhatsApp, mock.SimulatedFactory(connector.NetworkWhatsApp, mockOpts))
 	} else {
 		mgr.RegisterFactory(connector.NetworkTelegram, telegram.Factory(telegram.Options{
 			Store:   st,
 			Box:     box,
 			APIID:   tgAPIID,
 			APIHash: tgAPIHash,
+			Media:   mediaStore,
 		}))
-		mgr.RegisterFactory(connector.NetworkWhatsApp, whatsapp.Factory(whatsapp.Options{Store: st, DataDir: *dataDir}))
+		mgr.RegisterFactory(connector.NetworkWhatsApp, whatsapp.Factory(whatsapp.Options{Store: st, DataDir: *dataDir, Media: mediaStore}))
 	}
 
 	tl := timeline.New(st, mgr)
 	srv := api.NewServer(st, ident, ing, tl, mgr, hub, web.FS(), log)
 	srv.DemoEnabled = *demoMode
+	srv.Media = mediaStore
 
 	// Restore connectors for existing accounts.
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -129,7 +139,12 @@ func main() {
 				log.Warn("restore connector", "account", a.ID, "err", err)
 				continue
 			}
-			if a.Status == "connected" || a.Status == "logged_in" {
+			shouldStart := a.Status == "connected" || a.Status == "logged_in"
+			// Demo accounts are marked disconnected on shutdown; start them again on restart.
+			if *demoMode && (a.Network == connector.NetworkTelegram || a.Network == connector.NetworkWhatsApp) {
+				shouldStart = true
+			}
+			if shouldStart {
 				if err := mgr.StartConnector(ctx, a.ID); err != nil {
 					log.Warn("start connector", "account", a.ID, "err", err)
 				}

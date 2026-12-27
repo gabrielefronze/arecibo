@@ -149,19 +149,34 @@ func (s *Store) SearchMessages(ctx context.Context, query string, limit int) ([]
 		LIMIT ?
 	`, q, limit)
 	if err != nil {
-		// FTS query syntax errors fall back to LIKE.
-		rows, err = s.DB.QueryContext(ctx, `
-			SELECT id, conversation_id, account_id, network, remote_message_id, remote_chat_id,
-				sender_remote_id, direction, text, attachments_json, reply_to_remote_id, sent_at, raw_json, created_at
-			FROM messages
-			WHERE text LIKE ?
-			ORDER BY sent_at DESC
-			LIMIT ?
-		`, "%"+q+"%", limit)
-		if err != nil {
-			return nil, err
-		}
+		return s.searchMessagesLike(ctx, q, limit)
 	}
+	out, err := scanMessages(rows)
+	if err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return s.searchMessagesLike(ctx, q, limit)
+	}
+	return out, nil
+}
+
+func (s *Store) searchMessagesLike(ctx context.Context, q string, limit int) ([]Message, error) {
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id, conversation_id, account_id, network, remote_message_id, remote_chat_id,
+			sender_remote_id, direction, text, attachments_json, reply_to_remote_id, sent_at, raw_json, created_at
+		FROM messages
+		WHERE text LIKE ? OR attachments_json LIKE ?
+		ORDER BY sent_at DESC
+		LIMIT ?
+	`, "%"+q+"%", "%"+q+"%", limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanMessages(rows)
+}
+
+func scanMessages(rows *sql.Rows) ([]Message, error) {
 	defer rows.Close()
 	var out []Message
 	for rows.Next() {
@@ -170,6 +185,9 @@ func (s *Store) SearchMessages(ctx context.Context, query string, limit int) ([]
 			return nil, err
 		}
 		out = append(out, m)
+	}
+	if out == nil {
+		out = []Message{}
 	}
 	return out, rows.Err()
 }

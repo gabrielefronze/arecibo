@@ -1,12 +1,17 @@
 package mock
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"sync"
 	"time"
 
 	"github.com/gabrielegaetanofronze/arecibo/internal/connector"
+	"github.com/gabrielegaetanofronze/arecibo/internal/media"
 	"github.com/google/uuid"
 )
 
@@ -15,6 +20,7 @@ type Connector struct {
 	accountID string
 	network   string
 	cfg       map[string]string
+	media     *media.Store
 
 	mu       sync.Mutex
 	sink     connector.EventSink
@@ -23,7 +29,15 @@ type Connector struct {
 	cancel   context.CancelFunc
 }
 
+type Options struct {
+	Media *media.Store
+}
+
 func New(accountID string, cfg map[string]string) (connector.Connector, error) {
+	return NewWithMedia(accountID, cfg, nil)
+}
+
+func NewWithMedia(accountID string, cfg map[string]string, mediaStore *media.Store) (connector.Connector, error) {
 	if cfg == nil {
 		cfg = map[string]string{}
 	}
@@ -31,16 +45,18 @@ func New(accountID string, cfg map[string]string) (connector.Connector, error) {
 	if network == "" {
 		network = connector.NetworkMock
 	}
-	return &Connector{accountID: accountID, network: network, cfg: cfg}, nil
+	return &Connector{accountID: accountID, network: network, cfg: cfg, media: mediaStore}, nil
 }
 
-func Factory(accountID string, cfg map[string]string) (connector.Connector, error) {
-	return New(accountID, cfg)
+func Factory(opts Options) connector.Factory {
+	return func(accountID string, cfg map[string]string) (connector.Connector, error) {
+		return NewWithMedia(accountID, cfg, opts.Media)
+	}
 }
 
 // SimulatedFactory returns a mock that advertises itself as the given network
 // (used in --demo to stand in for telegram/whatsapp).
-func SimulatedFactory(network string) connector.Factory {
+func SimulatedFactory(network string, opts Options) connector.Factory {
 	return func(accountID string, cfg map[string]string) (connector.Connector, error) {
 		if cfg == nil {
 			cfg = map[string]string{}
@@ -54,7 +70,7 @@ func SimulatedFactory(network string) connector.Factory {
 			copied["instant_login"] = "1"
 		}
 		copied["demo"] = "1"
-		return New(accountID, copied)
+		return NewWithMedia(accountID, copied, opts.Media)
 	}
 }
 
@@ -106,7 +122,7 @@ func (c *Connector) Start(ctx context.Context, sink connector.EventSink) error {
 	// Seed a short history once on start for demo accounts.
 	if c.cfg["demo"] == "1" {
 		for _, ct := range contacts {
-			for _, msg := range seedHistory(c.network, c.accountID, ct.RemoteID) {
+			for _, msg := range c.seedHistory(c.network, c.accountID, ct.RemoteID) {
 				sink.OnMessage(msg)
 			}
 		}
@@ -150,7 +166,7 @@ func defaultContacts(network, accountID string) []connector.RemoteContact {
 	}
 }
 
-func seedHistory(network, accountID, chatID string) []connector.Message {
+func (c *Connector) seedHistory(network, accountID, chatID string) []connector.Message {
 	now := time.Now().UTC()
 	switch {
 	case network == connector.NetworkTelegram && chatID == "1001":
@@ -160,9 +176,14 @@ func seedHistory(network, accountID, chatID string) []connector.Message {
 			msg(network, accountID, chatID, "tg-a3", connector.DirectionInbound, "Perfect, see you then.", now.Add(-2*time.Hour)),
 		}
 	case network == connector.NetworkWhatsApp && (chatID == "15551234567@s.whatsapp.net" || chatID == "15551234567"):
+		photo := msg(network, accountID, chatID, "wa-a3", connector.DirectionInbound, "Here's the building entrance.", now.Add(-70*time.Minute))
+		if att, err := c.saveDemoPhoto(); err == nil {
+			photo.Attachments = []connector.Attachment{att}
+		}
 		return []connector.Message{
 			msg(network, accountID, chatID, "wa-a1", connector.DirectionInbound, "Also sending the address on WhatsApp.", now.Add(-90*time.Minute)),
 			msg(network, accountID, chatID, "wa-a2", connector.DirectionOutbound, "Got it, thanks!", now.Add(-80*time.Minute)),
+			photo,
 		}
 	case network == connector.NetworkWhatsApp && chatID == "15557654321@s.whatsapp.net":
 		return []connector.Message{
@@ -225,7 +246,37 @@ func (c *Connector) History(ctx context.Context, chatID string, before time.Time
 	return out, nil
 }
 
+func (c *Connector) saveDemoPhoto() (connector.Attachment, error) {
+	if c.media == nil {
+		return connector.Attachment{}, fmt.Errorf("media store missing")
+	}
+	return c.media.Save(context.Background(), c.accountID, "entrance.png", "image/png", "image", demoPNG())
+}
+
+func demoPNG() []byte {
+	img := image.NewRGBA(image.Rect(0, 0, 320, 180))
+	for y := 0; y < 180; y++ {
+		for x := 0; x < 320; x++ {
+			img.Set(x, y, color.RGBA{R: uint8(40 + x/4), G: uint8(70 + y/3), B: 140, A: 255})
+		}
+	}
+	for y := 70; y < 180; y++ {
+		for x := 120; x < 200; x++ {
+			img.Set(x, y, color.RGBA{R: 230, G: 230, B: 235, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
+}
+
 func (c *Connector) Send(ctx context.Context, chatID string, content connector.OutgoingContent) (connector.Message, error) {
+	var atts []connector.Attachment
+	if content.HasFile() && c.media != nil {
+		if att, err := c.media.Save(ctx, c.accountID, content.Filename, content.MIME, "", content.File); err == nil {
+			atts = []connector.Attachment{att}
+		}
+	}
 	msg := connector.Message{
 		Network:         c.Network(),
 		AccountID:       c.accountID,
@@ -234,6 +285,7 @@ func (c *Connector) Send(ctx context.Context, chatID string, content connector.O
 		SenderRemoteID:  "self",
 		Direction:       connector.DirectionOutbound,
 		Text:            content.Text,
+		Attachments:     atts,
 		ReplyTo:         content.ReplyTo,
 		SentAt:          time.Now().UTC(),
 	}
